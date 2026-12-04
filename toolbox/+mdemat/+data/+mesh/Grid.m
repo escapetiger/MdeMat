@@ -1,476 +1,379 @@
 classdef Grid < mdemat.data.mesh.Mesh
-    % GRID Base class for multidimensional structured grids.
-    %
-    %   Grid provides a foundational framework for representing structured
-    %   computational grids using memory-efficient tensor-based storage.
-    %   Unlike unstructured meshes that store explicit connectivity,
-    %   structured grids leverage their regular topology to achieve O(d×n)
-    %   memory usage instead of O(n^d) for d-dimensional grids with n
-    %   elements per dimension.
-    %
-    % See also:
-    %   mdemat.data.mesh.Mesh, mdemat.data.mesh.SeparableGraph
-    
-    properties
-        Resolution % Element count per dimension (1 × NDims vector)
-        Centroids % Element center coordinates per dimension (1 × NDims cell)
-        Spacings % Element spacing per dimension (1 × NDims cell)
-        Boundary % Boundary element specifications (1 × 2*NDims cell)
-        Indexer % Multi-index converter (mdemat.data.index.MultiIndexer)
+    % GRID Tensor-product mesh with explicit axes or a proven affine map.
+    %   Grid(axes) retains finite strictly increasing coordinate vectors.
+    %   Grid.uniform(bounds,resolution) records the affine axes explicitly;
+    %   rounded vertex differences never determine its mapping scale.
+    properties (SetAccess = private)
+        AffineAxes = struct([])
+        Indexer
     end
-    
+    properties (Access = private)
+        ExplicitAxes = {}
+    end
     properties (Dependent)
-        BBox % Bounding box
-        AllElementMultiIndices % Multi-indices of all elements
+        Vertices
+        Elements
+        Resolution
+        Centroids
+        Spacings
+        Boundary
+        BBox
+        NDims
+        NVertices
+        NElements
+        NVerticesPerElement
+        AllElementMultiIndices
+        IsUniform
     end
-    
     methods
+
         function obj = Grid(vertices)
-            % GRID Constructor for Grid base class.
-            %
-            %   obj = Grid(vertices) creates a non-uniform grid from vertex
-            %   coordinate vectors that define element boundaries in each
-            %   dimension, automatically computing element properties.
-
-            arguments
-                vertices {mustBeA(vertices, 'cell')}
-            end
-
-            valid = ~isempty(vertices) && isvector(vertices) && ...
-                all(cellfun(@(axis) isnumeric(axis) && isreal(axis) && isvector(axis) && ...
-                    numel(axis) >= 2 && all(isfinite(axis)) && all(diff(axis) > 0), vertices));
+            valid = iscell(vertices) && isvector(vertices) && ~isempty(vertices) && ...
+                all(cellfun(@(x) isfloat(x) && isreal(x) && isvector(x) && ...
+                            numel(x) >= 2 && all(isfinite(x)), vertices));
             assert(valid, 'MdeMat:Grid:InvalidVertices', ...
-                'Each grid axis requires at least two finite, strictly increasing vertices.');
-            vertices = cellfun(@(axis) double(axis(:).'), vertices(:).', ...
-                'UniformOutput', false);
+                   'Each grid axis requires finite strictly increasing vertices.');
+            axes = cellfun(@(x) double(x(:).'), vertices(:).', 'UniformOutput', false);
+            assert(all(cellfun(@(x) all(isfinite(diff(x))) && all(diff(x) > 0), axes)), ...
+                'MdeMat:Grid:InvalidVertices', 'Each grid axis requires finite positive double spacings.');
+            obj.ExplicitAxes = axes;
+            resolution = cellfun(@(x) numel(x) - 1, obj.ExplicitAxes);
+            assert(prod(resolution) <= flintmax, 'mdemat:data:mesh:Grid:Capacity', 'Grid indices exceed exact integer range.');
+            obj.Indexer = mdemat.data.index.MultiIndexer(shape = resolution);
+        end
 
-            elements = cellfun(@(x) 1:(length(x) - 1), vertices, 'Un', 0);
-            obj@mdemat.data.mesh.Mesh(vertices, elements);
-            obj.Resolution = cellfun(@(x) length(x)-1, vertices);
-            obj.Centroids = cellfun(@(x) (x(1:end-1) + x(2:end))/2, vertices, 'Un', 0);
-            obj.Spacings = cellfun(@(x) diff(x), vertices, 'Un', 0);
-            obj.Indexer = mdemat.data.index.MultiIndexer(shape=obj.Resolution);
-            obj.Boundary = cell(1, 2*obj.NDims);
-            for i = 1:obj.NDims
-                f = arrayfun(@(n) 1:n, obj.Resolution, 'Un', 0);
-                f{i} = 1;
-                obj.Boundary{2*i-1} = f;
-                f{i} = obj.Resolution(i);
-                obj.Boundary{2*i} = f;
+        function v = get.Vertices(obj)
+            if isempty(obj.AffineAxes)
+                v = obj.ExplicitAxes;
+                return
+            end
+            v = cell(1, numel(obj.AffineAxes));
+            for k = 1:numel(v)
+                a = obj.AffineAxes(k);
+                v{k} = a.Lower + (0:a.Count) * a.Spacing;
+                v{k}([1, end]) = [a.Lower, a.Upper];
             end
         end
-        
-        function IEI = getInternalElements(obj)
-            % GETINTERIORELEMENTS Get linear indices of internal elements.
-            %
-            %   IEI = getInternalElements(obj) computes linear indices of
-            %   internal elements that do not touch any boundary.
 
-            arguments
-                obj mdemat.data.mesh.Grid
-            end
-            
-            ME = cellfun(@(I) I(2:end-1), obj.Elements, 'Un', 0);
-            ME = obj.Indexer.factorToMulti(ME);
-            IEI = obj.Indexer.multiToLinear(ME);
+        function e = get.Elements(obj)
+            e = arrayfun(@(n) 1:n, obj.Resolution, 'UniformOutput', false);
         end
-        
-        function BEI = getBoundaryElements(obj, LFI)
-            % GETBOUNDARYELEMENTS Get linear indices of boundary elements.
-            %
-            %   BEI = getBoundaryElements(obj) computes the linear indices
-            %   of all elements that have at least one face on the
-            %   boundary.
-            %
-            %   BEI = getBoundaryElements(obj, LFI) finds elements whose
-            %   LFI-th face is on the boundary.
 
-            arguments
-                obj mdemat.data.mesh.Grid
-                LFI {mustBeInteger, mustBePositive} = []
-            end
-            
-            if isempty(LFI)
-                nb = length(obj.Boundary);
-                BEI = cell(1, nb);
-                for i = 1:nb
-                    M = obj.Indexer.factorToMulti(obj.Boundary{i});
-                    BEI{i} = obj.Indexer.multiToLinear(M);
-                end
-                BEI = vertcat(BEI{:});
-                BEI = unique(BEI, 'stable');
-                return;
-            end
-            
-            ME = obj.Indexer.factorToMulti(obj.Boundary{LFI});
-            BEI = obj.Indexer.multiToLinear(ME);
+        function r = get.Resolution(obj)
+            r = obj.Indexer.Shape;
         end
-        
-        function IEI = findInternalElements(obj, EI, LFI)
-            % FINDINTERIORELEMENTS Find internal elements across faces.
-            %
-            %   IEI = findInternalElements(obj, EI, LFI) finds elements
-            %   whose LFI-th face is not on the boundary within the
-            %   specified elements @a EI.
 
-            arguments
-                obj mdemat.data.mesh.Grid
-                EI {mustBeInteger}
-                LFI {mustBeInteger, mustBePositive}
-            end
-            
-            ME = obj.Indexer.linearToMulti(EI);
-            dim = ceil(LFI/2);
-            if mod(LFI, 2) == 1
-                mask = ME(:, dim) > 1;
+        function c = get.Centroids(obj)
+            if ~isempty(obj.AffineAxes)
+                c = arrayfun(@(a) a.Lower + ((0:a.Count - 1) + 0.5) * a.Spacing, obj.AffineAxes, 'UniformOutput', false);
             else
-                mask = ME(:, dim) < obj.Resolution(dim);
+                c = cellfun(@(x) x(1:end - 1) / 2 + x(2:end) / 2, obj.ExplicitAxes, 'UniformOutput', false);
             end
-            IEI = obj.Indexer.multiToLinear(ME(mask, :));
         end
-        
-        function BEI = findBoundaryElements(obj, EI, LFI)
-            % FINDBOUNDARYELEMENTS Find boundary elements across faces.
-            %
-            %   BEI = findBoundaryElements(obj, EI, LFI) finds elements
-            %   whose LFI-th face is on the boundary within the specified
-            %   elements @a EI.
 
-            arguments
-                obj mdemat.data.mesh.Grid
-                EI {mustBeInteger}
-                LFI {mustBeInteger, mustBePositive}
-            end
-            
-            ME = obj.Indexer.linearToMulti(EI);
-            dim = ceil(LFI/2);
-            if mod(LFI, 2) == 1
-                mask = ME(:, dim) == 1;
+        function h = get.Spacings(obj)
+            if ~isempty(obj.AffineAxes)
+                h = arrayfun(@(a) repmat(a.Spacing, 1, a.Count), obj.AffineAxes, 'UniformOutput', false);
             else
-                mask = ME(:, dim) == obj.Resolution(dim);
+                h = cellfun(@diff, obj.ExplicitAxes, 'UniformOutput', false);
             end
-            BEI = obj.Indexer.multiToLinear(ME(mask, :));
         end
-        
-        function [NEI, NLFI] = findNeighborElements(obj, EI, LFI, BC)
-            % FINDNEIGHBORELEMENTS Find neighboring elements across faces.
-            %
-            %   [NEI, NLFI] = findNeighborElements(obj, EI, LFI, BC) computes
-            %   neighbor elements sharing the specified local face of given
-            %   elements, with appropriate boundary condition treatment.
 
-            arguments
-                obj mdemat.data.mesh.Grid
-                EI {mustBeInteger}
-                LFI {mustBeInteger, mustBePositive}
-                BC {mustBeMember(BC, {'', 'periodic', 'dirichlet'})} = ''
+        function b = get.Boundary(obj)
+            r = obj.Resolution;
+            b = cell(1, 2 * obj.NDims);
+            for k = 1:obj.NDims
+                factors = arrayfun(@(n) 1:n, r, 'UniformOutput', false);
+                factors{k} = 1;
+                b{2 * k - 1} = factors;
+                factors{k} = r(k);
+                b{2 * k} = factors;
             end
-            
-            ME = obj.Indexer.linearToMulti(EI);
-            
-            dim = ceil(LFI/2);
-            
-            if mod(LFI, 2) == 1
-                ME(:, dim) = ME(:, dim) - 1;
-                NLFI = 2 * dim;
+        end
+
+        function box = get.BBox(obj)
+            if obj.IsUniform
+                box = reshape([[obj.AffineAxes.Lower]; [obj.AffineAxes.Upper]], [], 1);
             else
-                ME(:, dim) = ME(:, dim) + 1;
-                NLFI = 2 * dim - 1;
-            end
-            
-            switch lower(BC)
-                case 'periodic'
-                    NEI = obj.Indexer.multiToLinear(ME, pad='wrap');
-                case 'dirichlet'
-                    NEI = obj.Indexer.multiToLinear(ME, pad='empty');
-                otherwise
-                    NEI = obj.Indexer.multiToLinear(ME, pad='empty');
+                v = obj.Vertices;
+                box = reshape([cellfun(@(x) x(1), v); cellfun(@(x) x(end), v)], [], 1);
             end
         end
-        
-        function graphObj = graphify(obj)
-            % GRAPHIFY Convert grid to separable graph representation.
-            %
-            %   graphObj = graphify(obj) creates a SeparableGraph that
-            %   represents the grid's connectivity structure using 1D
-            %   factors with variable vertex spacing.
 
-            arguments
-                obj mdemat.data.mesh.Grid
+        function d = get.NDims(obj)
+            d = numel(obj.Resolution);
+        end
+
+        function n = get.NVertices(obj)
+            n = prod(obj.Resolution + 1);
+        end
+
+        function n = get.NElements(obj)
+            n = prod(obj.Resolution);
+        end
+
+        function n = get.NVerticesPerElement(obj)
+            n = 2^obj.NDims;
+        end
+
+        function m = get.AllElementMultiIndices(obj)
+            m = obj.Indexer.linearToMulti((1:obj.NElements).');
+        end
+
+        function tf = get.IsUniform(obj)
+            tf = ~isempty(obj.AffineAxes);
+        end
+
+        function ids = getInternalElements(obj)
+            m = obj.AllElementMultiIndices;
+            ids = find(all(m > 1 & m < obj.Resolution, 2));
+        end
+
+        function ids = getBoundaryElements(obj, face)
+            if nargin < 2
+                m = obj.AllElementMultiIndices;
+                ids = find(any(m == 1 | m == obj.Resolution, 2));
+            else
+                obj.checkFace(face);
+                ids = obj.findBoundaryElements((1:obj.NElements).', face);
             end
-            
+        end
+
+        function ids = findInternalElements(obj, ids, face)
+            ids = obj.elementSelection(ids);
+            obj.checkFace(face);
+            m = obj.Indexer.linearToMulti(ids);
+            axis = ceil(face / 2);
+            if mod(face, 2)
+                keep = m(:, axis) > 1;
+            else
+                keep = m(:, axis) < obj.Resolution(axis);
+            end
+            ids = ids(keep);
+        end
+
+        function ids = findBoundaryElements(obj, ids, face)
+            ids = obj.elementSelection(ids);
+            obj.checkFace(face);
+            m = obj.Indexer.linearToMulti(ids);
+            axis = ceil(face / 2);
+            if mod(face, 2)
+                keep = m(:, axis) == 1;
+            else
+                keep = m(:, axis) == obj.Resolution(axis);
+            end
+            ids = ids(keep);
+        end
+
+        function [neighbor, otherFace] = findNeighborElements(obj, ids, face, padding)
+            if nargin < 4
+                padding = 'empty';
+            end
+            ids = obj.elementSelection(ids);
+            obj.checkFace(face);
+            assert(ismember(string(padding), ["wrap", "empty"]), ...
+                   'mdemat:data:mesh:Grid:InvalidBoundary', 'Use topology padding wrap or empty.');
+            m = obj.Indexer.linearToMulti(ids);
+            axis = ceil(face / 2);
+            m(:, axis) = m(:, axis) + 1 - 2 * mod(face, 2);
+            neighbor = obj.Indexer.multiToLinear(m, pad = padding);
+            otherFace = repmat(2 * axis - 1 + mod(face, 2), numel(ids), 1);
+            otherFace(neighbor == 0) = 0;
+        end
+
+        function graph = graphify(obj)
+            vertices = cellfun(@(x) x(:), obj.Vertices, 'UniformOutput', false);
+            edges = arrayfun(@(n) [(1:n).', (2:n + 1).'], obj.Resolution, 'UniformOutput', false);
+            graph = mdemat.data.mesh.SeparableGraph(vertices, edges);
+        end
+
+        function y = collocate(obj, x, ids)
+            if nargin < 3
+                ids = (1:obj.NElements).';
+            end
+            ids = obj.elementSelection(ids);
             d = obj.NDims;
-            n = obj.Resolution;
-            h = obj.Spacings;
-            c = obj.Centroids;
-            V = arrayfun(@(i) [c{i} - h{i} / 2, c{i}(end) + h{i}(end) / 2].', 1:d, 'Un', 0);
-            E = arrayfun(@(k) [(1:k).', (2:(k + 1)).'], n, 'Un', 0);
-            graphObj = mdemat.data.mesh.SeparableGraph(V, E);
-        end
-        
-        function Y = collocate(obj, X, EI)
-            % COLLOCATE Map reference coordinates to physical coordinates.
-            %
-            %   Y = collocate(obj, X) maps reference coordinates from the
-            %   standard hypercube $[-1/2,1/2]^nd$ to physical coordinates
-            %   across all grid elements using element-specific
-            %   transformations.
-            %
-            %   Y = collocate(obj, X, EI) maps coordinates to specific
-            %   elements identified by linear indices EI. For cell input, each
-            %   factor output is a column vector with reference point index
-            %   fastest, then selected element index.
-
-            arguments
-                obj mdemat.data.mesh.Grid
-                X {mustBeNumericOrCell}
-                EI {mustBeInteger} = []
-            end
-            
-            nd = obj.NDims;
-            if ~iscell(X)
-                C = cell(1, nd);
-                [C{:}] = ndgrid(obj.Centroids{:});
-                C = reshape(cat(nd+1, C{:}), [], nd).';
-                if ~isempty(EI), C = C(:, EI); end
-                C = reshape(C, nd, 1, []);
-                
-                h = cell(1, nd);
-                [h{:}] = ndgrid(obj.Spacings{:});
-                h = reshape(cat(nd+1, h{:}), [], nd).';
-                if ~isempty(EI), h = h(:, EI); end
-                h = reshape(h, nd, 1, []);
-                
-                X = reshape(X, nd, [], 1);
-                Y = C + h .* X;
-                Y = reshape(Y, nd, []);
-            else
-                Y = cell(nd, 1);
-                if isempty(EI)
-                    for i = 1:nd
-                        C = obj.Centroids{i};
-                        h = obj.Spacings{i};
-                        Y{i} = C(:).' + h(:).' .* X{i}(:);
-                        Y{i} = Y{i}(:);
+            if iscell(x)
+                assert(isvector(x) && numel(x) == d && ...
+                    all(cellfun(@(value) isfloat(value) && isreal(value) && ...
+                        (isvector(value) || isempty(value)) && all(isfinite(value), 'all'), x)), ...
+                    'mdemat:data:mesh:Grid:InvalidPoints', ...
+                    'Each axis requires a finite real single/double point vector.');
+                y = cell(d, 1);
+                if nargin < 3
+                    c = obj.Centroids;
+                    h = obj.Spacings;
+                    for k = 1:d
+                        y{k} = reshape(c{k} + h{k} .* double(x{k}(:)), [], 1);
                     end
                 else
-                    M = obj.Indexer.linearToMulti(EI);
-                    for i = 1:nd
-                        C = obj.Centroids{i}(M(:, i));
-                        h = obj.Spacings{i}(M(:, i));
-                        Y{i} = C(:).' + h(:).' .* X{i}(:);
-                        Y{i} = Y{i}(:);
+                    [c, h] = obj.selectedAxisData(ids);
+                    for k = 1:d
+                        y{k} = reshape(c(k, :) + h(k, :) .* double(x{k}(:)), [], 1);
                     end
                 end
+                return
             end
+            assert(isfloat(x) && isreal(x) && size(x, 1) == d && all(isfinite(x), 'all'), ...
+                   'mdemat:data:mesh:Grid:InvalidPoints', 'Reference points require finite real d-by-N coordinates.');
+            [c, h] = obj.selectedAxisData(ids);
+            x = double(reshape(x, d, []));
+            y = reshape(reshape(c, d, 1, []) + reshape(h, d, 1, []) .* x, d, []);
         end
-        
-        function newObj = refine(obj, nLevels)
-            % REFINE Create refined grid preserving spacing patterns.
-            %
-            %   newObj = refine(obj, nLevels) creates a refined grid by
-            %   uniformly subdividing each element while preserving the
-            %   relative spacing characteristics of the original grid.
 
-            arguments
-                obj mdemat.data.mesh.Grid
-                nLevels {mustBeInteger, mustBeNonnegative} = 1
-            end
-            
-            if nLevels == 0
-                newObj = obj;
-                return;
-            end
-            
-            nd = obj.NDims;
-            p = 2^nLevels;
-            x = cell(1, nd);
-            for i = 1:nd
-                y = obj.Centroids{i};
-                n = obj.Resolution(i);
-                s = obj.Spacings{i};
-                a = y - s / 2;
-                b = y + s / 2;
-                h = (b - a) ./ p;
-                x{i} = zeros(1, 1+n*p);
-                x{i}(1) = a(1);
-                for j = 1:n
-                    x{i}(1 + (j - 1) * p + (1:p)) = (a(j) + h(j)):h(j):b(j);
+        function h = computeMeasure(obj)
+            if strcmp(class(obj), 'mdemat.data.mesh.Grid') && ~isempty(obj.AffineAxes)
+                % The affine spacings are already certified at construction;
+                % do not expand a constant vector for every axis interval.
+                spacing = [obj.AffineAxes.Spacing];
+                if isa(spacing, 'double') && ~issparse(spacing)
+                    h = min(spacing);
+                    return
                 end
             end
-            newObj = mdemat.data.mesh.Grid(x);
-        end
-        
-        function h = computeMeasure(obj)
-            % COMPUTEMEASURE Compute minimum element spacing across the grid.
-            %
-            %   h = computeMeasure(obj) returns the minimum element spacing
-            %   among all elements in all dimensions, providing a
-            %   characteristic length scale for the grid.
-
-            arguments
-                obj mdemat.data.mesh.Grid
-            end
-            
             h = min(cellfun(@min, obj.Spacings));
         end
-        
-        function detJ = computeAllElementJacobianDeterminants(obj)
-            % COMPUTEALLELEMENTJACOBIANDETERMINANTS Compute
-            % element-specific Jacobian determinants.
-            %
-            %   detJ = computeAllElementJacobianDeterminants(obj) computes
-            %   the Jacobian determinant for coordinate transformation for
-            %   each element. For structured grids, determinants vary by
-            %   element based on local spacing.
 
-            arguments
-                obj mdemat.data.mesh.Grid
+        function j = computeElementJacobians(obj, ids)
+            if nargin < 2
+                ids = (1:obj.NElements).';
             end
-            
-            h = cell(1, obj.NDims);
-            [h{:}] = ndgrid(obj.Spacings{:});
-            h = cellfun(@(x) x(:).', h, 'Un', 0);
-            detJ = prod(cat(1, h{:}), 1);
-            detJ = detJ(:);
+            ids = obj.elementSelection(ids);
+            [~, h] = obj.selectedAxisData(ids);
+            j = reshape(h, obj.NDims, 1, []) .* eye(obj.NDims);
         end
-        
-        function J = computeAllElementJacobians(obj)
-            % COMPUTEALLELEMENTJACOBIANS Compute element-specific Jacobian
-            % matrices.
-            %
-            %   J = computeAllElementJacobians(obj) computes the Jacobian
-            %   matrix for coordinate transformation for each element. For
-            %   structured grids, Jacobians vary by element but remain
-            %   diagonal.
 
-            arguments
-                obj mdemat.data.mesh.Grid
+        function j = computeElementInverseJacobians(obj, ids)
+            if nargin < 2
+                ids = (1:obj.NElements).';
             end
-            
-            nd = obj.NDims;
-            h = cell(1, nd);
-            [h{:}] = ndgrid(obj.Spacings{:});
-            h = cellfun(@(x) x(:).', h, 'Un', 0);
-            h = cat(1, h{:});
-            J = reshape(h, nd, 1, []) .* eye(nd, nd);
+            ids = obj.elementSelection(ids);
+            [~, h] = obj.selectedAxisData(ids);
+            j = reshape(1 ./ h, obj.NDims, 1, []) .* eye(obj.NDims);
         end
-        
-        function invJ = computeAllElementInverseJacobians(obj)
-            % COMPUTEALLELEMENTINVERSEJACOBIANS Compute element-specific
-            % inverse Jacobian matrices.
-            %
-            %   invJ = computeAllElementInverseJacobians(obj) computes the
-            %   inverse Jacobian matrix for coordinate transformation for
-            %   each element. For structured grids, inverse Jacobians vary
-            %   by element.
 
-            arguments
-                obj mdemat.data.mesh.Grid
+        function determinant = computeElementJacobianDeterminants(obj, ids)
+            if nargin < 2
+                ids = (1:obj.NElements).';
             end
-            
-            nd = obj.NDims;
-            h = cell(1, nd);
-            [h{:}] = ndgrid(obj.Spacings{:});
-            h = cellfun(@(x) x(:).', h, 'Un', 0);
-            h = 1 ./ cat(1, h{:});
-            invJ = reshape(h, nd, 1, []) .* eye(nd, nd);
+            ids = obj.elementSelection(ids);
+            [~, h] = obj.selectedAxisData(ids);
+            determinant = prod(h, 1).';
         end
-        
-        function detFJac = computeAllFaceJacobianDeterminants(obj)
-            % COMPUTEALLFACEJACOBIANDETERMINANTS Compute element-specific
-            % face Jacobian determinants.
-            %
-            %   detFJac = computeAllFaceJacobianDeterminants(obj) computes
-            %   Jacobian determinants for coordinate transformation on
-            %   element faces. For structured grids, face determinants vary
-            %   by element.
 
-            arguments
-                obj mdemat.data.mesh.Grid
+        function determinant = computeFaceJacobianDeterminants(obj, ids, face)
+            if nargin < 2
+                ids = (1:obj.NElements).';
             end
-            
-            nd = obj.NDims;
-            if nd == 1
-                detFJac = repmat({ones(obj.NElements, 1)}, 1, 2);
-                return;
+            if nargin < 3
+                face = 1;
             end
-            
-            detFJac = cell(1, 2*nd);
-            for i = 1:2 * nd
-                dim = ceil(i/2);
-                h = cell(1, nd);
-                [h{:}] = ndgrid(obj.Spacings{:});
-                h = cellfun(@(x) x(:).', h(setdiff(1:nd, dim)), 'Un', 0);
-                detFJac{i} = prod(cat(1, h{:}), 1).';
-            end
+            ids = obj.elementSelection(ids);
+            obj.checkFace(face);
+            [~, h] = obj.selectedAxisData(ids);
+            h(ceil(face / 2), :) = [];
+            determinant = prod(h, 1).';
         end
-        
-        function normal = computeAllOutwardNormals(obj)
-            % COMPUTEALLOUTWARDNORMALS Compute outward normal vectors for
-            % all faces.
-            %
-            %   normal = computeAllOutwardNormals(obj) computes unit outward
-            %   normal vectors for each face type. For structured grids,
-            %   normals remain axis-aligned and constant for faces of the
-            %   same type.
 
-            arguments
-                obj mdemat.data.mesh.Grid
+        function normal = computeOutwardNormals(obj, ids, face)
+            if nargin < 2
+                ids = (1:obj.NElements).';
             end
-            
-            nd = obj.NDims;
-            normal = cell(1, 2*nd);
-            for i = 1:(2 * nd)
-                dim = ceil(i/2);
-                normal{i} = zeros(nd, 1);
-                if mod(i, 2) == 0
-                    normal{i}(dim) = +1;
+            if nargin < 3
+                face = 1;
+            end
+            ids = obj.elementSelection(ids);
+            obj.checkFace(face);
+            normal = zeros(obj.NDims, numel(ids));
+            normal(ceil(face / 2), :) = 1 - 2 * mod(face, 2);
+        end
+
+
+    end
+    methods (Static)
+
+        function obj = uniform(bounds, resolution)
+            assert(isfloat(bounds) && isreal(bounds) && isvector(bounds) && ...
+                   ~isempty(bounds) && mod(numel(bounds), 2) == 0 && all(isfinite(bounds)), ...
+                   'mdemat:data:mesh:Grid:InvalidBounds', 'Bounds require finite alternating endpoint pairs.');
+            assert(isnumeric(resolution) && isreal(resolution) && isvector(resolution), ...
+                   'mdemat:data:mesh:Grid:InvalidResolution', 'Resolution must be a real numeric vector.');
+            bounds = double(bounds(:));
+            resolution = double(resolution(:).');
+            lower = bounds(1:2:end).';
+            upper = bounds(2:2:end).';
+            assert(isnumeric(resolution) && isreal(resolution) && numel(resolution) == numel(lower) && ...
+                   all(isfinite(resolution)) && all(resolution >= 1 & resolution == fix(resolution)) && ...
+                   all(upper > lower) && all(resolution <= 1e7), ...
+                   'mdemat:data:mesh:Grid:InvalidResolution', 'Positive counts must match strictly increasing bounds.');
+            % Reject an impossible product before constructing any full axis.
+            count = 1;
+            for axisCount = resolution
+                assert(count <= flintmax/axisCount, 'mdemat:data:mesh:Grid:Capacity', ...
+                    'Grid indices exceed exact integer range.');
+                count = count*axisCount;
+            end
+            spacing = (upper - lower) ./ resolution;
+            assert(all(isfinite(spacing) & spacing > 0), 'mdemat:data:mesh:Grid:InvalidBounds', 'Affine spacing must be positive and finite.');
+            % A conservative rounding bound certifies strictly increasing
+            % affine vertices without materializing them. Division, index
+            % multiplication and coordinate translation each contribute at
+            % most a few ulps at this scale. The factor 16 leaves room for
+            % both adjacent vertices and the explicitly retained endpoints.
+            % Near-ulp/subnormal axes keep the complete original validation.
+            resolved = false;
+            if isa(lower, 'double') && ~issparse(lower)
+                scale = max(abs([lower; upper; upper-lower]), [], 1);
+                resolved = all(spacing > 16*eps(scale));
+            end
+            vertices = cell(1, numel(lower));
+            for k = 1:numel(lower)
+                if resolved
+                    vertices{k} = [lower(k), upper(k)];
                 else
-                    normal{i}(dim) = -1;
+                    vertices{k} = lower(k) + (0:resolution(k)) * spacing(k);
+                    vertices{k}([1, end]) = [lower(k), upper(k)];
+                end
+            end
+            obj = mdemat.data.mesh.Grid(vertices);
+            if resolved
+                obj.Indexer = mdemat.data.index.MultiIndexer(shape=resolution);
+            end
+            obj.AffineAxes = struct('Lower', num2cell(lower), 'Upper', num2cell(upper), ...
+                                    'Count', num2cell(resolution), 'Spacing', num2cell(spacing));
+            obj.ExplicitAxes = {};
+        end
+
+    end
+    methods (Access = private)
+
+        function checkFace(obj, face)
+            assert(isnumeric(face) && isscalar(face) && isfinite(face) && ...
+                   face == fix(face) && face >= 1 && face <= 2 * obj.NDims, ...
+                   'mdemat:data:mesh:Grid:InvalidFace', 'Invalid local face.');
+        end
+
+        function [c, h] = selectedAxisData(obj, ids)
+            m = obj.Indexer.linearToMulti(ids);
+            d = obj.NDims;
+            c = zeros(d, numel(ids));
+            h = c;
+            if ~isempty(obj.AffineAxes)
+                for k = 1:d
+                    a = obj.AffineAxes(k);
+                    h(k, :) = a.Spacing;
+                    c(k, :) = a.Lower + (m(:, k).' - 0.5) * a.Spacing;
+                end
+            else
+                for k = 1:d
+                    a = obj.ExplicitAxes{k};
+                    left = a(m(:, k));
+                    right = a(m(:, k) + 1);
+                    c(k, :) = left / 2 + right / 2;
+                    h(k, :) = right - left;
                 end
             end
         end
-        
-        function v = computeUniqueDirection(obj)
-            % COMPUTEUNIQUEDIRECTION Compute a unique direction vector.
-            %
-            %   v = computeUniqueDirection(obj) computes a unique unit
-            %   direction vector to define the "plus" and "minus" side of a
-            %   face.
 
-            arguments
-                obj mdemat.data.mesh.Grid
-            end
-            
-            nd = obj.NDims;
-            if nd == 1
-                v = 1;
-            else
-                v = ones(nd, 1) / sqrt(nd);
-            end
-        end
-    end
-    
-    methods
-        function BBox = get.BBox(obj)
-            % GET.BBOX Get the bounding box.
-
-            xmin = cellfun(@(x) min(x), obj.Vertices);
-            xmax = cellfun(@(x) max(x), obj.Vertices);
-            BBox = reshape([xmin; xmax], 1, []);
-        end
-
-        function M = get.AllElementMultiIndices(obj)
-            % GET.ALLELEMENTMULTIINDICES Get multi-indices of all elements.
-
-            M = obj.Indexer.factorToMulti(obj.Elements);
-        end
-    end
-end
-
-function mustBeNumericOrCell(x)
-    if ~(isnumeric(x) || iscell(x))
-        error('Input must be numeric or cell.');
     end
 end

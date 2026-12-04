@@ -11,7 +11,7 @@ function samples = assessmentSamples(scheme, state, coarse, field, time)
 %   points without modal padding, even when the velocity bases differ.
 arguments
     scheme (1,1) mdemat.application.plasma.VlasovScheme
-    state (1,1) mdemat.common.fem.KineticState
+    state (1,1) mdemat.custom.execution.KineticState
     coarse = []
     field {mustBeTextScalar} = 'F'
     time {mustBeNumeric,mustBeScalarOrEmpty,mustBeReal,mustBeFinite} = []
@@ -37,7 +37,7 @@ if ~hasReference
     modeCount = max(modeCount,coarse.NVDofs);
 end
 velocityCount = max(8,2*modeCount);
-rule = mdemat.common.quadrature.GaussLegendreRule(1);
+rule = mdemat.common.integrate.GaussLegendreRule(1);
 [velocity,velocityWeights] = rule.generate(mdemat.data.geometry.Orthotope(bounds),velocityCount);
 if hasReference
     plan = mdemat.common.fem.samplingPlan(state.XDisc,options.PointsPerDimension);
@@ -48,22 +48,35 @@ if hasReference
     comparison = 'exact';
     referenceName = 'supplied physical F';
 else
-    plan = mdemat.common.fem.nestedSamplingPlan( ...
-        state.XDisc,coarse.XDisc,options.PointsPerDimension);
-    values = reconstruct(state,plan.FineNodes,velocity,plan.FineDofIndices);
-    reference = reconstruct(coarse,plan.CoarseNodes,velocity,[]);
+    fineCoefficients = state.Dofs.D;
+    coarseCoefficients = coarse.Dofs.D;
+    if isa(state,'mdemat.application.plasma.ApHermiteState')
+        fineCoefficients(:,end+1) = state.Coefs.sqrtRhoInf;
+    end
+    if isa(coarse,'mdemat.application.plasma.ApHermiteState')
+        coarseCoefficients(:,end+1) = coarse.Coefs.sqrtRhoInf;
+    end
+    joint = mdemat.common.fem.intervalComparisonSamples(state.XDisc,fineCoefficients, ...
+        coarse.XDisc,coarseCoefficients,options.PointsPerDimension);
+    values = reconstructSamples(state,joint.Fine,velocity);
+    reference = reconstructSamples(coarse,joint.Coarse,velocity);
+    plan = struct('Coordinates',joint.Coordinates,'Weights',joint.Weights);
     comparison = 'interlevel';
     referenceName = 'coarse physical F';
 end
 if any(~isfinite(values),'all') || any(~isfinite(reference),'all')
     error('mdemat:plasma:assessmentSamples:NonFinite','Physical assessment samples must be finite.');
 end
-samples = struct('Values',reshape(values,1,[]),'Reference',reshape(reference,1,[]), ...
-    'Weights',kron(velocityWeights(:),plan.Weights(:)).','ComponentIds',1, ...
-    'Comparison',comparison,'ReferenceId',sprintf('%s; truncated v=[%.17g,%.17g]', ...
-    referenceName,bounds(1),bounds(2)), ...
-    'VelocityBounds',bounds,'VelocityNodes',velocity,'SpatialCoordinates',plan.Coordinates, ...
-    'Measure','dx dv on the explicitly truncated velocity interval');
+samples = mdemat.data.sample.fieldSamples(reshape(values,1,[]), 1, ...
+    axes={plan.Coordinates(1,:),velocity});
+samples.Reference = reshape(reference,1,[]);
+samples.Weights = kron(velocityWeights(:),plan.Weights(:)).';
+samples.Comparison = comparison;
+samples.ReferenceId = sprintf('%s; truncated v=[%.17g,%.17g]',referenceName,bounds(1),bounds(2));
+samples.VelocityBounds = bounds;
+samples.VelocityNodes = velocity;
+samples.SpatialCoordinates = plan.Coordinates;
+samples.Measure = 'dx dv on the explicitly truncated velocity interval';
 end
 
 function checkState(state)
@@ -86,6 +99,14 @@ if isa(state,'mdemat.application.plasma.ApHermiteState')
         error('mdemat:plasma:assessmentSamples:Scale','sqrtRhoInf must be one scalar spatial field.');
     end
     coefficients = coefficients.*scale;
+end
+values = state.VDisc.eval(velocity,coefficients.');
+end
+
+function values = reconstructSamples(state,samples,velocity)
+coefficients = reshape(samples,[],size(samples,3));
+if isa(state,'mdemat.application.plasma.ApHermiteState')
+    coefficients = coefficients(:,1:end-1).*coefficients(:,end);
 end
 values = state.VDisc.eval(velocity,coefficients.');
 end

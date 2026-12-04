@@ -1,416 +1,589 @@
-classdef OdeIntegrator < handle
-    % ODEINTEGRATOR Abstract base class for ODE integrators.
-    %
-    %   OdeIntegrator provides a common interface and shared functionality
-    %   for all ODE integration methods. This base class manages solution
-    %   history, timeline operations, and linear system solving
-    %   infrastructure. Concrete integrators must implement the abstract
-    %   methods for specific integration schemes.
-    %
-    %   The class focuses on solving ordinary differential equations of
-    %   the form:
-    %
-    %   \f[
-    %     \frac{\mathrm{d}(Mu)}{\mathrm{d}t} = Lu + F(u) + S(t),
-    %   \f]
-    %
-    %   where \f$M\f$ is a mass operator, \f$L\f$ is a linear operator,
-    %   \f$F(u)\f$ is a nonlinear operator, and \f$S(t)\f$ is a source
-    %   term. Any of these terms can be empty. In particular, M = [] means
-    %   the mass operator reduces to an identity operator; {L, F, S} = []
-    %   means they vanish from the equation.
-    %
-    %   The contribution of mass operator M is determined by the physical
-    %   simulation framework:
-    %   * In the Eulerian framework, M is space-only so that it can be
-    %     represented by a unique static matrix.
-    %   * In the Semi-Lagrangian framework, M is time-dependent. The Lhs
-    %     mass term is forced to be a unique static matrix as in Eulerian
-    %     framework. However, the Rhs mass term should be updated as time
-    %     evolves. In particular, M is a matrix under periodic boundary
-    %     conditions, while M is a pair formed by a matrix and a vector
-    %     under Dirichlet boundary conditions.
-    %
-    % See also:
-    %   mdemat.common.ode.BeIntegrator, mdemat.common.ode.BdfIntegrator,
-    %   mdemat.common.ode.DirkIntegrator, mdemat.common.ode.ExrkIntegrator
-    
-    properties
-        NSteps % Number of time steps required for the method
-        NStages % Number of stages required for the method
-        Timeline % Timeline object for time step management
-        U0 % Cell array of solution history
-        MLhs % Left-hand side mass term
-        MRhs % Right-hand side mass term(s)
-        Solver % Stage-specific linear solvers
-        NonlinearTolerance = 1e-11 % Absolute stage residual, scaled by state size
-        NonlinearMaxIterations = 30 % Newton iteration limit
-        SolveReports = {} % Latest stage nonlinear residual reports
+classdef (Abstract) OdeIntegrator < handle
+    %ODEINTEGRATOR Own an ordinary M(t)*u'=f(t,u) numerical trajectory.
+    %   The first state axis contains coefficients; trailing axes are fields.
+    %   initialize starts a new run. advance commits one successful endpoint
+    %   atomically and retains its numerical factors and required BDF history.
+    %   solve starts a fresh run unless an explicit continuation is supplied.
+    %   snapshot omits disposable factors and code; restore rebinds problem.
+    %   This class has no State/Scheme superclass or equation-independent base.
+    %   rhs may optionally return a nonnegative pre-cancellation magnitude.
+    %   Legacy single-output overrides retain their original residual policy.
+    properties (SetAccess=private)
+        Method
+        Time = []
+        State = []
+        AcceptedSteps = 0
+        Status = "UNINITIALIZED"
+        Report = struct()
     end
-    
+    properties (Dependent,SetAccess=private)
+        Order
+        Family
+    end
+    properties (Access=private)
+        Tableau
+        Problem = struct()
+        Memory = []
+        InitialTime = []
+        ModelIdentity = struct()
+        Initialized = false
+        Running = false
+        RhsHasMagnitude = true
+    end
+    properties (Access=protected)
+        Definition
+        AlgorithmVersion = 1
+        EvaluationCounts = [0,0]
+    end
     methods
-        function obj = OdeIntegrator(nSteps, nStages, final)
-            % ODEINTEGRATOR Constructor for OdeIntegrator.
-            %
-            %   obj = OdeIntegrator(nSteps, nStages, final) creates an ODE
-            %   integrator with the specified parameters. This constructor
-            %   is called by concrete subclasses to initialize the base
-            %   class functionality.
-            
+        function obj=OdeIntegrator(definition)
             arguments
-                nSteps {mustBeInteger, mustBePositive}
-                nStages {mustBeInteger, mustBePositive}
-                final {mustBeNumeric, mustBeNonnegative}
+                definition (1,1) struct
             end
-            
-            obj.NSteps = nSteps;
-            obj.NStages = nStages;
-            obj.Timeline = mdemat.data.mesh.DynamicTimeline(final, nSteps=nSteps);
-            obj.reset();
+            obj.Definition=definition;obj.Method=definition.Name;
+            metadata=metaclass(obj);methods=metadata.MethodList;
+            index=find(strcmp({methods.Name},'rhs'),1);outputs=methods(index).OutputNames;
+            obj.RhsHasMagnitude=numel(outputs)>1||any(strcmp(outputs,'varargout'));
+            obj.Tableau=struct();
+            if ismember(definition.Name,["exrk","dirk","imexrk"])
+                obj.Tableau=rmfield(definition,{'Name','Family','Steps'});
+            end
         end
-        
-        function obj = reset(obj)
-            % RESET Reset the integrator to initial state.
-            %
-            %   obj = reset(obj) clears solution history, resets the
-            %   timeline, and initializes storage arrays for left-hand side
-            %   matrices and right-hand side vectors. This method is called 
-            %   automatically during construction and can be called to restart
-            %   integration.
-            
-            arguments
-                obj mdemat.common.ode.OdeIntegrator
+
+        function [candidate,work,info]=applySubflow(obj,problem,state,time,stepSize,work)
+            %APPLYSUBFLOW Actual method formula at (t,h), without clock commitment.
+            % Positive h is independent of rounded physical timestamp labels.
+            if nargin<6,work=[];end
+            obj.requireIdle();obj.Running=true;guard=onCleanup(@()obj.endRun());
+            problem=obj.bindProblem(problem);obj.EvaluationCounts=[0,0];
+            [candidate,work,info]=obj.step(problem,state,time,stepSize,work);
+            obj.validateCandidate(candidate,state);
+            obj.validateStepInfo(info);
+            work=obj.promoteMemory(work,candidate,state);
+            clear guard
+        end
+        function saved=captureSubflow(~,work)
+            % Accepted subflow memory is a value record; factors are disposable.
+            saved=mdemat.common.ode.captureMethod(work);
+            if ~plainIdentity(saved)
+                error('mdemat:ode:InvalidContinuation','Subflow memory must contain plain mathematical values.');
             end
-            
-            obj.U0 = cell(obj.NStages, obj.NSteps);
-            obj.Timeline.reset();
-            obj.SolveReports = {};
-            
-            %< Initialize mass term storage
-            if obj.NStages > 1 && obj.NSteps == 1
-                obj.MLhs = [];
-                obj.MRhs = cell(obj.NStages+1, 1);
-            elseif obj.NStages == 1 && obj.NSteps > 1
-                obj.MLhs = [];
-                obj.MRhs = cell(1, obj.NSteps);
+        end
+        function value=get.Order(obj),value=obj.Definition.Order;end
+        function value=get.Family(obj),value=obj.Definition.Family;end
+        function value=configuration(obj)
+            value=struct('Method',obj.Definition,'Algorithm',obj.methodIdentity());
+        end
+        function identity=methodIdentity(obj)
+            identity=struct('Class',class(obj),'Version',obj.AlgorithmVersion, ...
+                'Parameters',obj.algorithmParameters());
+        end
+
+        function initialize(obj,problem,initial,time,options)
+            arguments
+                obj
+                problem (1,1) struct
+                initial {mustBeNumeric,mustBeFloat,mustBeFinite,mustBeNonempty}
+                time (1,1) double {mustBeReal,mustBeFinite}
+                options.modelIdentity (1,1) struct = struct()
+            end
+            obj.requireIdle();problem=obj.bindProblem(problem);
+            obj.adopt(problem,initial,time,[],0,time,options.modelIdentity);
+        end
+
+        function [value,info]=advance(obj,target)
+            arguments
+                obj
+                target (1,1) double {mustBeReal,mustBeFinite}
+            end
+            obj.requireIdle();obj.Running=true;guard=onCleanup(@()obj.endRun());
+            [value,info]=obj.advanceAccepted(target);
+            clear guard;
+        end
+
+        function [final,report,continuation]=solve(obj,problem,initial,interval,options)
+            arguments
+                obj
+                problem (1,1) struct
+                initial {mustBeNumeric,mustBeFloat,mustBeFinite,mustBeNonempty}
+                interval (1,2) double {mustBeReal,mustBeFinite}
+                options.dt (1,1) double {mustBeReal,mustBeFinite,mustBePositive}
+                options.method (1,1) string = ""
+                options.continuation (1,1) struct = struct()
+                options.maxAcceptedSteps (1,1) double = Inf
+                options.observer = []
+                options.sample = []
+                options.assess = []
+                options.stop = []
+                options.runtime (1,1) {mdemat.utils.analyze.mustBeProgressSource} = struct()
+                options.checkpoint = []
+                options.modelIdentity (1,1) struct = struct()
+                options.history (1,1) logical = false
+                options.maxHistory (1,1) double = Inf
+                options.onFailure (1,1) string = "throw"
+                options.onOutputFailure (1,1) string = "throw"
+            end
+            obj.requireIdle();
+            try
+                problem=obj.bindProblem(problem);
+                if ~plainIdentity(options.modelIdentity)
+                    error('mdemat:ode:InvalidIdentity','Model identity must be ordinary numeric/text data, without resources or code.');
+                end
+                options.continuation=obj.importContinuation(options.continuation);
+                obj.validateResume(options.continuation,interval);
+                if strlength(options.method)>0 && ~obj.matchesMethodLabel(options.method,obj.Tableau)
+                    error('mdemat:ode:MethodMismatch','The solve method must match the constructed integrator.');
+                end
+                identity=struct('ProblemForm',"ordinary-derivative",'Method',obj.Definition,'Algorithm',obj.methodIdentity());
+                if isfield(problem,'Startup'),identity.Startup=problem.Startup;end
+                index=0;
+                if ~isempty(fieldnames(options.continuation)) && isfield(options.continuation,'AcceptedIndex')
+                    index=options.continuation.AcceptedIndex;
+                end
+                adopted=false;
+                stepper=struct('Prepare',@prepare,'Advance',@advanceOwned, ...
+                    'DelegatedClock',@(~)obj.Time,'Capture',@captureRun);
+                obj.Running=true;guard=onCleanup(@()obj.endRun());
+                [final,report,continuation]=mdemat.common.execution.evolve(problem,initial,interval,stepper, ...
+                    stepSize=options.dt,continuation=options.continuation,maxAcceptedSteps=options.maxAcceptedSteps, ...
+                    observer=options.observer,sample=options.sample,assess=options.assess,stop=options.stop, ...
+                    runtime=options.runtime,checkpoint=options.checkpoint,modelIdentity=options.modelIdentity,methodIdentity=identity, ...
+                    history=options.history,maxHistory=options.maxHistory,onFailure=options.onFailure,onOutputFailure=options.onOutputFailure);
+                if ~adopted
+                    if isfield(report,'Error')&&isfield(report.Error,'Identifier')&&~isempty(report.Error.Identifier)
+                        error(report.Error.Identifier,'%s',report.Error.Message);
+                    end
+                    error('mdemat:ode:PreparationFailed','The integrator did not adopt a new accepted state.');
+                end
+            catch failure
+                obj.recordFailure(failure);rethrow(failure);
+            end
+            obj.Status=string(report.Status);obj.Report=report;
+            clear guard;
+            function work=prepare(p,u,t,memory)
+                obj.validateMemory(memory,u,t);
+                obj.validateProgress(memory,index,t,interval(1));
+                obj.adopt(p,u,t,memory,index,interval(1),options.modelIdentity);adopted=true;work=[];
+            end
+            function memory=captureRun(~)
+                if ~adopted,error('mdemat:ode:PreparationFailed','No new accepted method memory exists.');end
+                memory=obj.captureMemory();
+            end
+            function [u,work,info]=advanceOwned(~,accepted,ends,~)
+                if obj.Time~=ends(1)||~isequaln(obj.State,accepted)
+                    error('mdemat:ode:AcceptedStateMismatch','Driver and owned accepted state differ.');
+                end
+                [u,info]=obj.advanceAccepted(ends(2));work=[];
+            end
+        end
+
+        function record=snapshot(obj)
+            if ~obj.Initialized,error('mdemat:ode:NotInitialized','No accepted state is available.');end
+            record=struct('Format','mdemat.odeIntegrator','Version',2,'Method',obj.Definition,'Algorithm',obj.methodIdentity(), ...
+                'Time',obj.Time,'InitialTime',obj.InitialTime,'State',obj.State, ...
+                'MethodState',obj.captureMemory(),'AcceptedSteps',obj.AcceptedSteps,'ModelIdentity',obj.ModelIdentity);
+        end
+
+        function restore(obj,problem,record,options)
+            arguments
+                obj
+                problem (1,1) struct
+                record (1,1) struct
+                options.modelIdentity (1,1) struct = struct()
+            end
+            obj.requireIdle();problem=obj.bindProblem(problem);
+            record=obj.importSnapshot(record);
+            required={'Format','Version','Method','Algorithm','Time','InitialTime','State','MethodState','AcceptedSteps','ModelIdentity'};
+            valid=isequal(sort(fieldnames(record)),sort(required(:)))&& ...
+                isequal(record.Format,'mdemat.odeIntegrator')&&isequal(record.Version,2)&&isequaln(record.Algorithm,obj.methodIdentity())&& ...
+                isequaln(record.Method,obj.Definition)&&isequaln(record.ModelIdentity,options.modelIdentity);
+            if ~valid,error('mdemat:ode:InvalidSnapshot','Snapshot method, model or schema differs.');end
+            validateattributes(record.State,{'single','double'},{'finite','nonempty'});
+            validateattributes(record.Time,{'double'},{'real','finite','scalar'});
+            validateattributes(record.InitialTime,{'double'},{'real','finite','scalar','<=',record.Time});
+            validateattributes(record.AcceptedSteps,{'double'},{'real','finite','scalar','integer','nonnegative'});
+            obj.validateMemory(record.MethodState,record.State,record.Time);
+            obj.validateProgress(record.MethodState,record.AcceptedSteps,record.Time,record.InitialTime);
+            obj.adopt(problem,record.State,record.Time,record.MethodState,record.AcceptedSteps,record.InitialTime,options.modelIdentity);
+        end
+
+        function reset(obj)
+            obj.requireIdle();obj.Problem=struct();obj.Memory=[];obj.State=[];obj.Time=[];
+            obj.InitialTime=[];obj.AcceptedSteps=0;obj.ModelIdentity=struct();
+            obj.Initialized=false;obj.Status="UNINITIALIZED";obj.Report=struct();
+        end
+    end
+    methods (Abstract,Access=protected)
+        [candidate,work,info]=step(obj,problem,state,time,stepSize,work)
+    end
+    methods (Access=protected)
+        function parameters=algorithmParameters(~)
+            parameters=struct();
+        end
+        function [u,work]=prepareStep(obj,accepted,time,h,work)
+            validateattributes(accepted,{'single','double'},{'finite','nonempty'});
+            validateattributes(time,{'double'},{'real','finite','scalar'});
+            validateattributes(h,{'double'},{'real','finite','positive','scalar'});
+            if ~isfinite(time+h),error('mdemat:ode:InvalidStepSize','The subflow endpoint must remain finite.');end
+            if isempty(work)
+                work=struct('Type',"mdemat.ordinaryMethod",'Version',1,'Method',obj.Definition, ...
+                    'Shape',size(accepted),'Times',zeros(1,0),'History',{{}},'Cache',{{}});
+            elseif ~isstruct(work)||~isscalar(work)||~isfield(work,'Type')|| ...
+                    work.Type~="mdemat.ordinaryMethod"||~isequaln(work.Method,obj.Definition)||~isequal(work.Shape,size(accepted))
+                error('mdemat:ode:InvalidContinuation','Method and coefficient axes must match the method memory.');
+            end
+            u=reshape(accepted,size(accepted,1),[]);
+        end
+        function [candidate,work,info]=completeStep(obj,result,accepted,time,work,cache,reports)
+            obj.validateCandidate(result,accepted,false);candidate=reshape(result,size(accepted));
+            keep=max(0,obj.Definition.Steps-1);
+            work.History=[{accepted},work.History];work.History=work.History(1:min(keep,numel(work.History)));
+            work.Times=[time,work.Times];work.Times=work.Times(1:min(obj.Definition.Steps,numel(work.Times)));
+            work.Cache=cache;
+            info=struct('Accepted',true,'InnerReport',struct('Method',obj.Method,'Order',obj.Definition.Order, ...
+                'RhsEvaluations',obj.EvaluationCounts(1),'MassEvaluations',obj.EvaluationCounts(2),'StageReports',{reports}));
+        end
+        function [M,cache]=mass(obj,problem,t,count,prototype,cache)
+            obj.EvaluationCounts(2)=obj.EvaluationCounts(2)+1;
+            if ~isfield(problem,'Mass')||isempty(problem.Mass)
+                M=speye(count);
+            elseif isa(problem.Mass,'function_handle')
+                M=problem.Mass(t);
             else
-                obj.MLhs = [];
-                obj.MRhs = [];
+                M=problem.Mass;
             end
+            valid=isfloat(M)&&isequal(size(M),[count,count]);
+            if valid
+                % Implicit sparse zeros are finite. ISFINITE(M) would make
+                % an N-by-N logical mask even for a diagonal mass matrix.
+                coefficients=M;
+                if issparse(M),coefficients=nonzeros(M);end
+                valid=~any(~isfinite(coefficients),'all');
+            end
+            if ~valid
+                error('mdemat:ode:InvalidMass','Mass must be finite and square on the coefficient axis.');
+            end
+            % Certification includes zero RHS cases; no condition-number cutoff.
+            [~,cache]=mdemat.common.ode.factorSolve(M,zeros(count,0,'like',prototype),cache,2*max(1,numel(obj.Definition.c))+4,"mass");
         end
-        
-        function obj = update(obj, U)
-            % UPDATE Update the solution history with a new solution.
-            %
-            %   obj = update(obj, U) shifts the existing solution history
-            %   and adds the new solution at the most recent position. For
-            %   multi-step methods, this maintains the required number of
-            %   previous solutions. For single-step methods, simply stores
-            %   the current solution.
-            
-            arguments
-                obj mdemat.common.ode.OdeIntegrator
-                U {mustBeNumeric}
+        function [f,magnitude]=rhs(obj,problem,t,y,shape,part)
+            obj.EvaluationCounts(1)=obj.EvaluationCounts(1)+1;
+            f=zeros(size(y),'like',y);z=reshape(y,shape);
+            measure=nargout>1;if measure,magnitude=zeros(size(y));end
+            if part=="all"
+                keys={'Rhs','Source','Implicit','Explicit'};
+            elseif part=="implicit"
+                keys={'Implicit'};
+            else
+                keys={'Explicit','Rhs','Source'};
             end
-            
-            %< Shift history for multi-step methods
-            if obj.NSteps > 1
-                obj.U0 = circshift(obj.U0, [0, 1]);
+            if part~="explicit"&&isfield(problem,'Linear')&&~isempty(problem.Linear)
+                L=problem.Linear;if isa(L,'function_handle'),L=L(t);end
+                f=f+L*y;
+                if measure,magnitude=finitePositiveScale(magnitude+componentMagnitude(L)*componentMagnitude(y));end
             end
-            
-            %< Store new solution at all stage positions
-            obj.add(U);
-        end
-        
-        function obj = add(obj, U)
-            % ADD Add a new solution at the newest position of history.
-            %
-            %   obj = add(obj, U) adds the new solution at the most recent
-            %   position.
-            
-            arguments
-                obj mdemat.common.ode.OdeIntegrator
-                U {mustBeNumeric}
-            end
-            
-            for i = 1:obj.NStages
-                obj.U0{i, 1} = U;
-            end
-        end
-        
-        function obj = advance(obj)
-            % ADVANCE Advance the timeline to the next time step.
-            %
-            %   obj = advance(obj) updates the timeline's internal time
-            %   counter and step size information. Should be called after
-            %   each successful integration step to maintain proper time
-            %   synchronization.
-            
-            arguments
-                obj mdemat.common.ode.OdeIntegrator
-            end
-            
-            obj.Timeline.advance();
-        end
-        
-        function obj = setTimeStep(obj, options)
-            % SETTIMESTEP Set time step for the integrator timeline.
-            %
-            %   obj = setTimeStep(obj, h=h, C=C) sets time step as dt = C*h
-            %   for dynamic timelines.
-            %
-            %   obj = setTimeStep(obj, h=h, C=C, p=p) sets time step as dt
-            %   = C*h^p for dynamic timelines.
-            %
-            %   obj = setTimeStep(obj, dt=dt) directly sets the time step
-            %   for manual control (use with caution).
-            
-            arguments
-                obj mdemat.common.ode.OdeIntegrator
-                options.dt {mustBeNonnegative} = []
-                options.h {mustBePositive} = []
-                options.C {mustBePositive} = 1
-                options.p {mustBePositive} = 1
-            end
-            
-            if isa(obj.Timeline, 'mdemat.data.mesh.DynamicTimeline')
-                if ~isempty(options.dt)
-                    obj.Timeline.setTimeStep(dt=options.dt);
+            for q=1:numel(keys)
+                key=keys{q};if ~isfield(problem,key)||isempty(problem.(key)),continue;end
+                action=problem.(key);
+                if isa(action,'function_handle')
+                    if strcmp(key,'Source'),v=action(t);else,v=action(t,z);end
                 else
-                    obj.Timeline.setTimeStep(h=options.h, C=options.C, p=options.p);
+                    v=action;
                 end
-            else
-                assert(all(0, 'all'), 'mdemat:common:ode:OdeIntegrator:InvalidInput', ...
-                    '%s', 'Must specify either dt or h for time step.');
+                if numel(v)~=numel(y)||any(~isfinite(v),'all')
+                    error('mdemat:ode:InvalidRhs','Each RHS term must preserve finite coefficient axes.');
+                end
+                f=f+reshape(v,size(y));
+                if measure,magnitude=finitePositiveScale(magnitude+componentMagnitude(reshape(v,size(y))));end
             end
+        end
+        function [Y,cache,report]=solveImplicitStage(obj,problem,t,a,base,guess,shape,cache,index,part,M)
+            nonlinear=(isfield(problem,'Rhs')&&~isempty(problem.Rhs)&&part=="all")|| ...
+                (isfield(problem,'Explicit')&&~isempty(problem.Explicit)&&part=="all")|| ...
+                (isfield(problem,'Implicit')&&~isempty(problem.Implicit));
+            tolerance=1e-11;if isfield(problem,'NonlinearTolerance'),tolerance=problem.NonlinearTolerance;end
+            limit=30;if isfield(problem,'NonlinearMaxIterations'),limit=problem.NonlinearMaxIterations;end
+            validateattributes(tolerance,{'numeric'},{'real','finite','positive','scalar'});
+            validateattributes(limit,{'numeric'},{'real','finite','integer','positive','scalar'});
+            residual=@(y)obj.stageResidual(problem,t,a,base,reshape(y,size(guess)),shape,part,M);
+            [initial,scale]=residual(guess);zero=scale==0;scale(zero)=1;
+            if isfield(problem,'SolveStage')&&~isempty(problem.SolveStage)
+                Y=problem.SolveStage(t,a,reshape(base,shape),reshape(guess,shape));stats=struct();
+            elseif ~nonlinear
+                f0=obj.rhs(problem,t,zeros(size(guess),'like',guess),shape,part);
+                A=M;
+                if isfield(problem,'Linear')&&~isempty(problem.Linear)
+                    L=problem.Linear;if isa(L,'function_handle'),L=L(t);end
+                    A=A-a*L;
+                end
+                [Y,cache]=obj.solveLinearStage(A,base+a*f0,cache,index);stats=struct();
+            elseif norm(initial./scale)<=tolerance,Y=guess;stats=struct();
+            else
+                % Inner forcing and linear certificates use this same frozen
+                % row-scaled norm (no extra preconditioner is introduced here).
+                % Use a tenth of the outer tolerance as the absolute inner
+                % target, avoiding eta*norm(r) below noise near convergence.
+                % The outer stopping test and final stage verification keep
+                % the original tolerance; an inner certificate is not a solve.
+                innerBudget=.1*tolerance;
+                controls=struct('fTol',tolerance,'residualScale',scale,'xTol',eps(class(guess)), ...
+                    'maxIter',limit,'differenceScheme','central4', ...
+                    'forcing',struct('absoluteTolerance',innerBudget), ...
+                    'krylovOpts',struct('absoluteTolerance',innerBudget));
+                if ~isreal(guess)||~isreal(initial)||~isreal(M)
+                    [realResidual,x0,unpack,realScale]=mdemat.common.optimize.realifyResidual(residual,guess(:),scale);
+                    controls.residualScale=realScale;controls.derivativeDomain='realified';
+                    solver=mdemat.common.optimize.NewtonKrylovSolver(controls);
+                    [x,stats]=solver.solve(realResidual,x0);Y=unpack(x);stats.Realified=true;
+                else
+                    controls.derivativeDomain='real';solver=mdemat.common.optimize.NewtonKrylovSolver(controls);
+                    [Y,stats]=solver.solve(residual,guess(:));
+                end
+            end
+            Y=reshape(Y,size(guess));report=struct('NonlinearStatistics',stats);
+            report=obj.verifyImplicitStage(problem,t,a,base,guess,Y,shape,part,M,report);
+        end
+        function [r,scale]=stageResidual(obj,problem,t,a,base,y,shape,part,M)
+            term=M*y;force=a*obj.rhs(problem,t,y,shape,part);r=term-base-force;r=r(:);
+            if nargout>1
+                scale=max(max(abs(real(term)),abs(imag(term))),max(abs(real(base)),abs(imag(base))));
+                scale=max(scale,max(abs(real(force)),abs(imag(force))));scale=double(scale(:));
+            end
+        end
+        function [Y,cache]=solveLinearStage(~,A,b,cache,index)
+            [Y,cache]=mdemat.common.ode.factorSolve(A,b,cache,index);
         end
     end
-    
-    methods (Access = protected)
-        function mass = completeConstraintMass(obj, mass, P, A, B, C)
-            % COMPLETECONSTRAINTMASS Identity applies to differential DOFs,
-            % not to the packed algebraic multipliers appended to history.
-            if ~isempty(mass) || (isempty(P) && isempty(A) && isempty(B) && isempty(C))
-                return;
-            end
-            state = obj.U0{1};
-            time = obj.Timeline.Now;
-            if ~isempty(A)
-                matrix = obj.evalOp(A, state, time);
-                count = size(matrix, 2);
-            elseif ~isempty(P)
-                matrix = obj.evalOp(P, state, time);
-                count = size(matrix, 1);
-            elseif ~isempty(B)
-                matrix = obj.evalOp(B, state, time);
-                count = numel(state)-size(matrix, 2);
+    methods (Sealed,Access=protected)
+        function report=verifyImplicitStage(obj,p,t,a,base,guess,Y,shape,part,M,report)
+            nonlinear=(isfield(p,'Rhs')&&~isempty(p.Rhs)&&part=="all")|| ...
+                (isfield(p,'Explicit')&&~isempty(p.Explicit)&&part=="all")|| ...
+                (isfield(p,'Implicit')&&~isempty(p.Implicit));
+            if nonlinear||~obj.RhsHasMagnitude
+                % Keep the original Newton residual scaling and unit contract.
+                [~,scale]=obj.stageResidual(p,t,a,base,guess,shape,part,M);
+                r=obj.stageResidual(p,t,a,base,Y,shape,part,M);
             else
-                prescribed = obj.evalOp(C, state, time);
-                count = numel(state)-numel(prescribed);
+                % Componentwise linear backward error must account for the
+                % dot products before cancellation. Evaluate each callback
+                % once and use the candidate, never an arbitrarily large guess.
+                [force,bound]=obj.rhs(p,t,Y,shape,part);
+                r=M*Y-base-a*force;r=r(:);
+                scale=finitePositiveScale(componentMagnitude(M)*componentMagnitude(Y)+ ...
+                    componentMagnitude(base)+abs(a)*bound);scale=double(scale(:));
             end
-            if count < 1 || count > numel(state)
-                error('mdemat:ode:InvalidConstraintShape', 'Differential and algebraic axes are inconsistent.');
+            zero=scale==0;scale(zero)=1;
+            tolerance=1e-11;if isfield(p,'NonlinearTolerance'),tolerance=p.NonlinearTolerance;end
+            scaled=norm(r./scale);
+            if any(~isfinite(Y),'all')||any(~isfinite(scale))||~isfinite(scaled)||scaled>tolerance||any(r(zero)~=0)
+                error('mdemat:ode:NonlinearStageFailed','The actual method stage failed its original scaled residual.');
             end
-            mass = speye(count);
-        end
-
-        function residual = implicitResidual(obj, state, mass, base, factor, L, F, S, P, A, B, C, time)
-            % IMPLICITRESIDUAL Preserve the already assembled history/transfer
-            % mass while evaluating current-stage physics at the candidate.
-            count = size(mass, 1);
-            physical = state(1:count);
-            slope = zeros(count, 1, 'like', state);
-            linear = obj.evalOp(L, state, time);
-            if ~isempty(linear), slope = slope+linear*physical; end
-            nonlinear = obj.evalOp(F, state, time);
-            if ~isempty(nonlinear), slope = slope+nonlinear; end
-            source = obj.evalOp(S, state, time);
-            if ~isempty(source), slope = slope+source; end
-            coupling = obj.evalOp(P, state, time);
-            if ~isempty(coupling), slope = slope+coupling*state(count+1:end); end
-            residual = mass*physical-base-factor*slope;
-            if numel(state) > count
-                lhs = obj.evalOp(A, state, time);
-                rhs = obj.evalOp(B, state, time);
-                prescribed = obj.evalOp(C, state, time);
-                if isempty(prescribed), prescribed = zeros(size(lhs, 1), 1); end
-                constraint = lhs*physical+rhs*state(count+1:end)-prescribed;
-                residual = [residual; constraint];
-            end
-        end
-
-        function state = solveImplicitStage(obj, residual, guess)
-            % SOLVEIMPLICITSTAGE Verify Newton convergence independently.
-            tolerance = obj.NonlinearTolerance*max(1, norm(guess));
-            initialNorm = norm(residual(guess));
-            iterations = 0;
-            state = guess;
-            statistics = struct('nlIter', 0, 'fNorm', initialNorm, ...
-                'xNorm', 0, 'convergedId', 1, ...
-                'convergedMessage', 'Initial residual satisfies tolerance', ...
-                'krylovStats', struct('exitStatusId', zeros(0, 1), ...
-                    'linearRes', zeros(0, 1), 'linearSteps', zeros(0, 1), ...
-                    'rawIterations', {cell(0, 1)}, ...
-                    'resVec', {cell(0, 1)}));
-            if initialNorm > tolerance
-                solver = mdemat.common.nonlinear.JfnkOptimizer( ...
-                    fTol=tolerance, xTol=eps, maxIter=obj.NonlinearMaxIterations);
-                [state, statistics] = solver.solve(residual, guess);
-                iterations = statistics.nlIter;
-            end
-            finalNorm = norm(residual(state));
-            converged = all(isfinite(state)) && isfinite(finalNorm) && finalNorm <= tolerance;
-            if numel(obj.SolveReports) >= obj.NStages, obj.SolveReports = {}; end
-            obj.SolveReports{end+1} = struct('Converged', converged, ...
-                'ResidualNorm', finalNorm, 'Tolerance', tolerance, 'Iterations', iterations, ...
-                'NonlinearStatistics', statistics);
-            if ~converged
-                error('mdemat:ode:NonlinearStageFailed', ...
-                    'Implicit stage residual %g exceeds tolerance %g after %d iterations.', ...
-                    finalNorm, tolerance, iterations);
-            end
-        end
-
-        function Me = evalMLhs(obj, M, t)
-            % EVALMLhS Evaluate mass operator for left-hand side.
-            %
-            %   Me = evalMLhs(obj, M, t) evaluates the mass operator
-            %   for use in the left-hand side matrix construction. Handles
-            %   empty, constant, and time-dependent mass operators.
-            
-            assert(all(isscalar(t), 'all'), 'mdemat:common:ode:OdeIntegrator:InvalidInput', ...
-                '%s', 'Lhs mass requires a scalar time.');
-            
-            if isempty(M)
-                Me = speye(length(obj.U0{1}));
-            elseif isa(M, 'function_handle')
-                switch nargin(M)
-                    case 1
-                        obj.MLhs = M(t);
-                    case 2
-                        [~, obj.MLhs] = M(t, t);
-                    otherwise
-                        assert(all(0, 'all'), 'mdemat:common:ode:OdeIntegrator:InvalidInput', ...
-                            '%s', 'Mass function requires 1 or 2 arguments.');
-                end
-                Me = obj.MLhs;
-            else
-                Me = M;
-            end
-        end
-        
-        function Me = evalMRhs(obj, i, M, t)
-            % EVALMRhS Evaluate mass operator for right-hand side.
-            %
-            %   Me = evalMRhs(obj, i, M, t) evaluates the mass
-            %   operator for use in right-hand side vector construction.
-            %   Handles caching for efficiency.
-            
-            if isempty(M)
-                Me = [];
-            elseif isa(M, 'function_handle')
-                switch nargin(M)
-                    case 1
-                        if isscalar(t)
-                            te = t;
-                        else
-                            te = t(2);
-                        end
-                        % A time callback may change at constant step size.
-                        obj.setMRhs(i, M(te));
-                        Me = obj.getMRhs(i);
-                    case 2
-                        assert(all(length(t) >= 2, 'all'), 'mdemat:common:ode:OdeIntegrator:InvalidInput', ...
-                            '%s', 'Mass function requires at least 2 time values.');
-                        Me = cell(1, 2);
-                        [Me{1:2}] = M(t(1), t(2));
-                        obj.setMRhs(i, Me{2});
-                    otherwise
-                        assert(all(0, 'all'), 'mdemat:common:ode:OdeIntegrator:InvalidInput', ...
-                            '%s', 'Mass function requires 1 or 2 arguments.');
-                end
-            else
-                Me = M;
-            end
-        end
-        
-        function Oe = evalOp(~, O, U, t)
-            % EVALOP Evaluate a general operator (L, F, or S).
-            %
-            %   Oe = evalOp(obj, O, U, t) evaluates linear,
-            %   nonlinear, or source operators with flexible argument
-            %   handling.
-            
-            if isempty(O)
-                Oe = [];
-            elseif isa(O, 'function_handle')
-                switch nargin(O)
-                    case 1
-                        Oe = O(U);
-                    case 2
-                        if isscalar(t)
-                            te = t;
-                        else
-                            te = t(1);
-                        end
-                        Oe = O(U, te);
-                    case 3
-                        assert(all(length(t) >= 2, 'all'), 'mdemat:common:ode:OdeIntegrator:InvalidInput', ...
-                            '%s', 'Operator function requires at least 2 time values.');
-                        Oe = O(U, t(1), t(2));
-                    otherwise
-                        assert(all(0, 'all'), 'mdemat:common:ode:OdeIntegrator:InvalidInput', ...
-                            '%s', 'Operator function requires 1, 2 or 3 arguments.');
-                end
-            else
-                Oe = O;
-            end
-        end
-        
-        function tf = shouldUpdateMRhs(obj, i)
-            % SHOULDUPDATEMRhS Check if Rhs mass cache should be
-            % updated.
-            %
-            %   tf = shouldUpdateMRhs(obj, i) determines whether the Rhs
-            %   mass operator cache needs updating based on step size
-            %   changes and cache state.
-            
-            if isempty(i)
-                tf = isempty(obj.MRhs) || obj.Timeline.HasStepSizeChanged;
-            else
-                tf = isempty(obj.MRhs{i}) || obj.Timeline.HasStepSizeChanged;
-            end
-        end
-        
-        function obj = setMRhs(obj, i, M)
-            % SETMRhS Update the Rhs mass operator cache.
-            %
-            %   obj = setMRhs(obj, i, M) stores the evaluated Rhs mass
-            %   operator in the appropriate cache location.
-            
-            if isempty(i)
-                obj.MRhs = M;
-            else
-                obj.MRhs{i} = M;
-            end
-        end
-        
-        function M = getMRhs(obj, i)
-            % GETMRhS Retrieve mass operator from cache.
-            %
-            %   M = getMRhs(obj, i) retrieves the cached Rhs mass
-            %   operator value for the specified index.
-            
-            if isempty(i)
-                M = obj.MRhs;
-            else
-                M = obj.MRhs{i};
-            end
+            report.Converged=true;report.ResidualNorm=norm(r);report.ScaledResidualNorm=scaled;
+            report.ResidualScale=scale;report.ScaledTolerance=tolerance;
         end
     end
-    
-    methods (Abstract)
-        % STEP Advance one complete time step.
-        U = step(obj, options)
+    methods (Access=private)
+        function [value,info]=advanceAccepted(obj,target)
+            try
+                if ~obj.Initialized,error('mdemat:ode:NotInitialized','Initialize the integrator before advancing.');end
+                if target<=obj.Time,error('mdemat:ode:InvalidStepSize','The endpoint must advance the accepted time.');end
+                % The value kernel owns no clock and cannot mutate this tuple.
+                obj.EvaluationCounts=[0,0];
+                [candidate,memory,info]=obj.step(obj.Problem,obj.State,obj.Time,target-obj.Time,obj.Memory);
+                obj.validateCandidate(candidate,obj.State);
+                obj.validateStepInfo(info);
+                memory=obj.promoteMemory(memory,candidate,obj.State);
+                obj.validateMemory(mdemat.common.ode.captureMethod(memory),candidate,target);
+                obj.validateProgress(memory,obj.AcceptedSteps+1,target,obj.InitialTime);
+                obj.validateHistoryTransition(memory,candidate);
+                report=struct('Status','READY','AcceptedTime',target, ...
+                    'AcceptedIndex',obj.AcceptedSteps+1,'InnerReport',info.InnerReport);
+            catch failure
+                obj.recordFailure(failure);rethrow(failure);
+            end
+            % Every fallible candidate check precedes publication of this tuple.
+            obj.State=candidate;obj.Memory=memory;obj.Time=target;
+            obj.AcceptedSteps=obj.AcceptedSteps+1;obj.Status="READY";obj.Report=report;
+            value=obj.State;
+        end
+        function yes=matchesMethodLabel(obj,name,tableau)
+            % A convenience label checks selection, never reconstructs a
+            % trusted concrete variant's stage formula or declared order.
+            declared=mdemat.common.ode.methodData(name,tableau=tableau);
+            yes=declared.Name==obj.Definition.Name;
+        end
+        function problem=bindProblem(obj,problem)
+            allowed={'Rhs','Mass','Linear','Source','Implicit','Explicit','Method','Tableau','Startup','SolveStage','NonlinearTolerance','NonlinearMaxIterations','DerivativeDomain'};
+            if ~all(ismember(fieldnames(problem),allowed)),error('mdemat:ode:InvalidProblem','Unknown ordinary differential problem fields.');end
+            if isfield(problem,'Method')
+                table=obj.Tableau;if isfield(problem,'Tableau'),table=problem.Tableau;end
+                if ~obj.matchesMethodLabel(problem.Method,table)
+                    error('mdemat:ode:MethodMismatch','Problem method differs from the integrator configuration.');
+                end
+            end
+            if isfield(problem,'Tableau') && ~isequaln(obj.Definition,mdemat.common.ode.methodData(obj.Method,tableau=problem.Tableau))
+                error('mdemat:ode:MethodMismatch','Problem tableau differs from the constructed method.');
+            end
+            problem.Method=obj.Method;
+            if ~isempty(fieldnames(obj.Tableau)),problem.Tableau=obj.Tableau;end
+        end
+        function adopt(obj,problem,state,time,memory,count,start,identity)
+            if ~plainIdentity(identity),error('mdemat:ode:InvalidIdentity','Model identity must contain ordinary numeric/text records, not resources or code.');end
+            obj.Problem=problem;obj.State=state;obj.Time=time;obj.Memory=memory;
+            obj.AcceptedSteps=count;obj.InitialTime=start;obj.ModelIdentity=identity;
+            obj.Initialized=true;obj.Status="READY";obj.Report=struct();
+        end
+        function memory=captureMemory(obj)
+            memory=mdemat.common.ode.captureMethod(obj.Memory);
+        end
+        function recordFailure(obj,failure)
+            if mdemat.common.execution.isStopped(failure)
+                obj.Status="PARTIAL";control=mdemat.common.execution.currentControl();
+                if ~isempty(control)&&~isempty(control.ProcessReports),obj.Report=control.ProcessReports{end};end
+                return
+            end
+            obj.Status="FAILED";
+            obj.Report=struct('Status','FAILED','Reason','Exception', ...
+                'AcceptedTime',obj.Time,'AcceptedIndex',obj.AcceptedSteps, ...
+                'StateAvailable',obj.Initialized, ...
+                'Error',struct('Identifier',failure.identifier,'Message',failure.message));
+        end
+        function validateHistoryTransition(obj,memory,candidate)
+            times=obj.Time;history={obj.State};
+            if ~isempty(obj.Memory)
+                times=[times,obj.Memory.Times];history=[history,obj.Memory.History];
+            end
+            times=times(1:min(obj.Definition.Steps,numel(times)));
+            history=history(1:min(obj.Definition.Steps-1,numel(history)));
+            valid=isequal(memory.Times,times)&&numel(history)==numel(memory.History);
+            for k=1:numel(history)
+                valid=valid&&isequaln(memory.History{k},cast(history{k},'like',candidate));
+            end
+            if ~valid
+                error('mdemat:ode:InvalidContinuation','A stage cannot replace the owner''s accepted history or epochs.');
+            end
+        end
+        function validateCandidate(~,candidate,accepted,preserveShape)
+            if nargin<4,preserveShape=true;end
+            if ~isfloat(candidate)||numel(candidate)~=numel(accepted)|| ...
+                    (preserveShape&&~isequal(size(candidate),size(accepted)))|| ...
+                    (isa(accepted,'double')&&~isa(candidate,'double'))||any(~isfinite(candidate),'all')
+                error('mdemat:ode:InvalidEvolution', ...
+                    'A candidate must preserve coefficient axes and cannot lower their precision.');
+            end
+        end
+        function validateStepInfo(~,info)
+            if ~isstruct(info)||~isscalar(info)||~all(isfield(info,{'Accepted','InnerReport'}))|| ...
+                    ~islogical(info.Accepted)||~isscalar(info.Accepted)|| ...
+                    ~isstruct(info.InnerReport)||~isscalar(info.InnerReport)
+                error('mdemat:ode:InvalidStepReport','A numerical step must return scalar acceptance and inner-report records.');
+            end
+            if ~info.Accepted
+                error('mdemat:ode:RejectedStep','The candidate was not accepted; the previous endpoint is retained.');
+            end
+        end
+        function memory=promoteMemory(~,memory,candidate,accepted)
+            % A precision/complex promotion also applies to retained history.
+            if ~isstruct(memory)||~isscalar(memory)||~isfield(memory,'History')||~iscell(memory.History)
+                error('mdemat:ode:InvalidContinuation','The numerical step returned invalid method memory.');
+            end
+            for k=1:numel(memory.History)
+                value=memory.History{k};
+                if ~isfloat(value)||~isequal(size(value),size(candidate))||any(~isfinite(value),'all')
+                    error('mdemat:ode:InvalidContinuation','Retained histories must match the finite accepted coefficient axes.');
+                end
+                memory.History{k}=cast(value,'like',candidate);
+            end
+            if ~isfield(memory,'Cache')||~iscell(memory.Cache)
+                error('mdemat:ode:InvalidContinuation','Ordinary method caches must be a cell workspace.');
+            end
+            if isfield(memory,'Cache')&&(~strcmp(class(candidate),class(accepted))||isreal(candidate)~=isreal(accepted))
+                memory.Cache={};
+            end
+        end
+        function record=importSnapshot(obj,record)
+            if isfield(record,'Version')&&isequal(record.Version,1)&&~isfield(record,'Algorithm')
+                obj.requireBuiltinIdentity();record.Version=2;record.Algorithm=obj.methodIdentity();
+            end
+        end
+        function record=importContinuation(obj,record)
+            if isfield(record,'MethodIdentity')&&~isfield(record.MethodIdentity,'Algorithm')
+                obj.requireBuiltinIdentity();record.MethodIdentity.Algorithm=obj.methodIdentity();
+            end
+        end
+        function requireBuiltinIdentity(obj)
+            entry=mdemat.common.ode.methodCatalog();known="mdemat.common.ode."+[entry.ClassName];
+            if ~ismember(string(class(obj)),known)
+                error('mdemat:ode:MethodMismatch','A historical built-in record cannot become an unknown derived algorithm.');
+            end
+        end
+        function requireIdle(obj)
+            if obj.Running,error('mdemat:ode:RunInProgress','A running integrator cannot be reset, rebound or reentered.');end
+        end
+        function endRun(obj)
+            obj.Running=false;
+        end
+        function validateResume(obj,record,interval)
+            if isempty(fieldnames(record)),return;end
+            if ~all(isfield(record,{'State','MethodState','Time','AcceptedIndex'}))
+                error('mdemat:ode:InvalidContinuation','Continuation needs accepted state, time, count and method history.');
+            end
+            state=record.State;time=record.Time;
+            if ~isfloat(state)||isempty(state)||any(~isfinite(state),'all')|| ...
+                    ~isnumeric(time)||~isreal(time)||~isscalar(time)||~isfinite(time)||time<interval(1)||time>interval(2)
+                error('mdemat:ode:InvalidContinuation','Continuation state and accepted epoch must be finite numerical data on the requested interval.');
+            end
+            obj.validateMemory(record.MethodState,state,time);
+            obj.validateProgress(record.MethodState,record.AcceptedIndex,time,interval(1));
+        end
+        function validateProgress(obj,memory,count,time,start)
+            if ~isnumeric(count)||~isreal(count)||~isscalar(count)||~isfinite(count)||count<0||count~=fix(count)|| ...
+                    (count==0&&(time~=start||~isempty(memory)))|| ...
+                    (count>0&&(time<=start||isempty(memory)||numel(memory.Times)~=min(count,obj.Definition.Steps)))
+                error('mdemat:ode:InvalidContinuation','Accepted count, time and method history disagree.');
+            end
+        end
+        function validateMemory(obj,memory,state,time)
+            if isempty(memory),return;end
+            required={'Type','Version','Method','Shape','Times','History','Cache'};
+            valid=isstruct(memory)&&isscalar(memory)&&isequal(sort(fieldnames(memory)),sort(required(:)));
+            if valid
+                valid=isequal(string(memory.Type),"mdemat.ordinaryMethod")&&isequal(memory.Version,1)&& ...
+                    isequaln(memory.Method,obj.Definition)&&isequal(memory.Shape,size(state))&&iscell(memory.History)&& ...
+                    isnumeric(memory.Times)&&isreal(memory.Times)&&isrow(memory.Times)&&all(isfinite(memory.Times),'all')&& ...
+                    numel(memory.Times)>=1&&numel(memory.Times)<=obj.Definition.Steps&& ...
+                    all(memory.Times<time,'all')&&all(diff(memory.Times)<0,'all')&&iscell(memory.Cache)&&isempty(memory.Cache)&& ...
+                    numel(memory.History)==min(numel(memory.Times),obj.Definition.Steps-1);
+            end
+            if valid
+                for k=1:numel(memory.History)
+                    value=memory.History{k};valid=valid&&isfloat(value)&&isequal(size(value),size(state))&&all(isfinite(value),'all');
+                end
+            end
+            if ~valid,error('mdemat:ode:InvalidContinuation','Method history, shape, chronological order or snapshot cache is invalid.');end
+        end
     end
+end
+
+function value=componentMagnitude(value)
+% A conservative magnitude avoids overflowing abs(complex(realmax,realmax)).
+% It is <= the Euclidean modulus, so this scale makes acceptance stricter.
+if isreal(value),value=abs(value);
+else,value=max(abs(real(value)),abs(imag(value)));end
+end
+function value=finitePositiveScale(value)
+% Positive sums/products may exceed representable range. A finite cap is a
+% lower bound on that exact positive scale; it cannot turn r/Inf into zero.
+overflow=isinf(value)&value>0;value(overflow)=realmax(class(value));
+end
+function yes=plainIdentity(value)
+if isnumeric(value)||islogical(value)||ischar(value)||isstring(value)
+    yes=true;
+elseif iscell(value)
+    yes=all(cellfun(@plainIdentity,value),'all');
+elseif isstruct(value)
+    yes=all(cellfun(@plainIdentity,struct2cell(value)),'all');
+else
+    yes=false;
+end
 end

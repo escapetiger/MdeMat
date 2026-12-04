@@ -31,7 +31,16 @@ if options.showEdges && size(e, 1) > options.maxEdges
     error('mdemat:data:mesh:Graph:EdgeBudgetExceeded', 'The requested graph exceeds maxEdges.');
 end
 explicit = ~isempty(options.axes);
-if explicit, ax = options.axes; else, ax = gca; end
+if explicit
+    ax = options.axes;
+else
+    if isempty(get(groot, 'CurrentFigure'))
+        fig = mdemat.utils.visual.createFigure(makeCurrent=true);
+        ax = axes(fig);
+    else
+        ax = gca;
+    end
+end
 if ~isscalar(ax) || ~isgraphics(ax, 'axes')
     error('mdemat:data:mesh:Graph:InvalidAxes', 'Supply one valid axes.');
 end

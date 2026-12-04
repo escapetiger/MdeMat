@@ -1,0 +1,107 @@
+{
+  "meshType": "structured",
+  "meshSeed": 0,
+  "plot": false,
+  "outputDirectory": "",
+  "overwrite": false,
+  "configFile": "",
+  "degree": 1,
+  "basisType": "nodal",
+  "basisPattern": "Q",
+  "integrators": [
+    "sdirk2",
+    "sdirk2"
+  ],
+  "splitting": "strang",
+  "cfl": [],
+  "dt": 0.001,
+  "finalTime": 0.5,
+  "verbosity": 1,
+  "checkpointTimes": [],
+  "plotTimes": [],
+  "plotInterval": [],
+  "frameRate": 10,
+  "domainLength": 12.566370614359172,
+  "waveNumber": [],
+  "temperature": 1,
+  "amplitude": 0.01,
+  "velocityBounds": [
+    -3.2,
+    3.2
+  ],
+  "useSemiImplicit": false,
+  "useFilter": false,
+  "dealiasingType": "hou-li",
+  "dealiasingBeta": 36,
+  "dealiasingGamma": 36,
+  "dealiasingCutoff": 0.6666666666666666,
+  "operatorA": [
+    [
+      "",
+      "right"
+    ],
+    [
+      "left",
+      ""
+    ]
+  ],
+  "operatorB": [
+    [
+      "",
+      "right"
+    ],
+    [
+      "left",
+      ""
+    ]
+  ],
+  "epsilon": 1,
+  "tau0": [
+    10,
+    1000.0,
+    100000.0
+  ],
+  "referenceNx": 512,
+  "referenceModes": 512,
+  "referenceCheck": true,
+  "expectedOrder": 2,
+  "studies": [
+    {
+      "name": "space",
+      "nx": [
+        16,
+        32,
+        64,
+        128
+      ],
+      "nModes": [
+        16,
+        16,
+        16,
+        16
+      ]
+    },
+    {
+      "name": "joint",
+      "nx": [
+        16,
+        32,
+        64,
+        128
+      ],
+      "nModes": [
+        16,
+        32,
+        64,
+        128
+      ]
+    }
+  ],
+  "splitMode": 16,
+  "density": 4,
+  "reuseReference": true,
+  "checkpointPrefix": "",
+  "checkpointPostfix": "",
+  "checkpointFigureName": "",
+  "modelVariant": "ex01ldh"
+}

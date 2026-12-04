@@ -57,6 +57,9 @@ for index = 1:numel(files)
     sourceFile = fullfile(files(index).folder, files(index).name);
     loaded = load(sourceFile, 'metadata');
     source = loaded.metadata;
+    % Author MAT files are explicitly trusted. Definitions, not saved live
+    % handles, are the source of truth for all supported metadata records.
+    source.handles = compileAuthorMetadata(source);
     [~, name] = fileparts(files(index).name);
     assert(source.nDims == 1 || size(source.handles, 2) == 1, ...
         'MdeMat:BasisExport:UnsupportedDerivatives', ...
@@ -80,7 +83,7 @@ for index = 1:numel(files)
             'A resource handle must be a self-contained anonymous function.');
         metadata.functionText{entry} = text;
     end
-    handles = mdemat.common.approximation.CompiledFunction.compileResource( ...
+    handles = mdemat.data.function.CompiledFunction.compileResource( ...
         metadata, source.nDims, source.nCodims);
     samples = sampleInputs(source.nDims);
     maxError = 0;
@@ -120,7 +123,7 @@ if ~isfolder(options.destinationDirectory)
     mkdir(options.destinationDirectory);
 end
 for index = 1:numel(files)
-    metadata = resources{index}; %#ok<NASGU>
+    metadata = resources{index};
     save(destinations{index}, 'metadata', '-v7');
 end
 parent = fileparts(options.provenanceFile);
@@ -132,7 +135,7 @@ manifest = struct('schemaVersion', 1, 'generator', 'exportBasisResources', ...
 file = fopen(options.provenanceFile, 'w', 'n', 'UTF-8');
 assert(file ~= -1, 'MdeMat:BasisExport:CannotWrite', ...
     'Cannot write development provenance: %s.', options.provenanceFile);
-closeFile = onCleanup(@() fclose(file)); %#ok<NASGU>
+closeFile = onCleanup(@() fclose(file));
 fwrite(file, jsonencode(manifest, PrettyPrint=true), 'char');
 end
 
@@ -174,9 +177,43 @@ end
 function digest = sha256(fileName)
 file = fopen(fileName, 'rb');
 assert(file ~= -1, 'MdeMat:BasisExport:CannotRead', 'Cannot read %s.', fileName);
-closeFile = onCleanup(@() fclose(file)); %#ok<NASGU>
+closeFile = onCleanup(@() fclose(file));
 bytes = fread(file, Inf, '*uint8');
 engine = java.security.MessageDigest.getInstance('SHA-256');
 engine.update(bytes);
 digest = lower(reshape(dec2hex(typecast(engine.digest(), 'uint8'), 2).', 1, []));
+end
+
+
+function handles = compileAuthorMetadata(source)
+assert(isstruct(source) && isscalar(source) && ...
+    all(isfield(source,{'variables','expressions','nDims','nCodims'})), ...
+    'MdeMat:BasisExport:InvalidAuthorMetadata','Invalid trusted author definition.');
+version=1;
+if isfield(source,'schemaVersion'), version=source.schemaVersion; end
+assert(isnumeric(version) && isscalar(version) && ismember(version,[1,2,3]), ...
+    'MdeMat:BasisExport:InvalidAuthorMetadata','Unsupported trusted author version.');
+author=mdemat.data.function.SymbolicFunction(source.variables);
+author.Expressions=source.expressions;
+assert(isequal(source.nDims,author.NDims) && isequal(source.nCodims,author.NCodims), ...
+    'MdeMat:BasisExport:InvalidDimensions','Author dimensions disagree with its definition.');
+budget=100000;
+if version==3
+    assert(all(isfield(source,{'compileSettings','definitionIdentity','ownerClass'})) && ...
+        isstruct(source.compileSettings) && isscalar(source.compileSettings) && ...
+        isequal(sort(fieldnames(source.compileSettings)),{'maxDerivativeOrder';'maxHandles'}), ...
+        'MdeMat:BasisExport:UncompiledAuthor','Export needs explicit author compilation settings.');
+    identity=author.DefinitionIdentity; identity.OwnerClass=source.ownerClass;
+    assert(isequal(source.definitionIdentity,identity), ...
+        'MdeMat:BasisExport:InvalidAuthorMetadata','Author definition identity does not match.');
+    order=source.compileSettings.maxDerivativeOrder;
+    budget=source.compileSettings.maxHandles;
+else
+    assert(isfield(source,'handles') && iscell(source.handles) && ...
+        size(source.handles,1)==author.NCodims && size(source.handles,2)>=1, ...
+        'MdeMat:BasisExport:UncompiledAuthor','Export needs declared derivative columns.');
+    order=size(source.handles,2)-1;
+end
+compiled=mdemat.common.symbolic.compileFunction(author,order,maxHandles=budget);
+handles=compiled.Handles;
 end

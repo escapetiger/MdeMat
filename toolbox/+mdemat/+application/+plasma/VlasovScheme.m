@@ -1,4 +1,4 @@
-classdef VlasovScheme < mdemat.internal.execution.MolScheme
+classdef VlasovScheme < mdemat.custom.execution.MolScheme
     % VLASOVSCHEME Base class for all schemes solving Vlasov equations.
     %
     %   VlasovScheme implements a numerical scheme for solving Vlasov
@@ -6,15 +6,35 @@ classdef VlasovScheme < mdemat.internal.execution.MolScheme
     %   logic of configuration struct.
     %
     % See also:
-    %   mdemat.internal.execution.MolScheme
+    %   mdemat.custom.execution.MolScheme
+
+    methods
+        function obj = VlasovScheme(varargin)
+            obj@mdemat.custom.execution.MolScheme(varargin{:});
+            obj.completeConstruction('mdemat.application.plasma.VlasovScheme');
+        end
+
+        function assertComponentIdentity(obj,fine,coarse,field)
+            if strcmp(field,'D')
+                mdemat.custom.kinetic.assertCompatibleModes(fine.VDisc,coarse.VDisc);
+            else
+                assertComponentIdentity@mdemat.custom.execution.MolScheme(obj,fine,coarse,field);
+            end
+        end
+    end
 
     methods (Access = protected)
+        function keys=nonModelConfigurationKeys(obj)
+            keys=[nonModelConfigurationKeys@mdemat.custom.execution.MolScheme(obj),{'eId','errorTypes','exact','components'}];
+        end
+
         function obj = setup(obj)
+            obj.DefaultExactField="F";
             % SETUP Setup default configuration options for Vlasov schemes.
             
             %< Call parent setup
-            obj = setup@mdemat.internal.execution.MolScheme(obj);
-            mdemat.internal.execution.defineStudyInputs(obj,'plasma');
+            obj = setup@mdemat.custom.execution.MolScheme(obj);
+            mdemat.custom.execution.defineStudyInputs(obj,'plasma');
             
             %< Add Vlasov-specific required configuration options
             obj.addConfig('ic', default=struct(), ...
@@ -43,7 +63,7 @@ classdef VlasovScheme < mdemat.internal.execution.MolScheme
             % CONFIGURE Generate Vlasov-specific configuration dependencies.
             
             %< Call parent configure
-            obj = configure@mdemat.internal.execution.MolScheme(obj);
+            obj = configure@mdemat.custom.execution.MolScheme(obj);
             
             %< Determine boundary condition type
             if isempty(obj.Config.bc)

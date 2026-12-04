@@ -18,12 +18,12 @@ classdef TestFiniteDifferences < matlab.unittest.TestCase
         end
         function periodicNullspaceAndFourierMode(test)
             n = 24;
-            [L, x, B, h] = mdemat.common.fdm.secondDerivative(n, [0, 2*pi], Boundary="periodic");
+            [L, x, B, h] = mdemat.common.fdm.secondDerivative(n, [0, 2*pi], boundary="periodic");
             test.verifyLessThan(norm(L*ones(n, 1)), 1e-13);
             test.verifyEqual(L*sin(x), -4*sin(h/2)^2/h^2*sin(x), AbsTol=2e-14);
             test.verifyEqual(nnz(B), 0);
             test.verifyError(@() mdemat.common.fdm.secondDerivative(2, [0, 1], ...
-                Boundary="periodic"), 'mdemat:fdm:PeriodicSize');
+                boundary="periodic"), 'mdemat:fdm:PeriodicSize');
         end
     end
 end

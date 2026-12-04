@@ -1,4 +1,4 @@
-classdef MacroMicroState < mdemat.common.fem.KineticState
+classdef MacroMicroState < mdemat.custom.execution.KineticState
     % MACROMICROSTATE State class for macro-micro radiation transport.
     %
     %   MacroMicroState represents the solution state for linear kinetic
@@ -16,7 +16,7 @@ classdef MacroMicroState < mdemat.common.fem.KineticState
     %   microscopic component.
     %
     % See also:
-    %   mdemat.common.fem.KineticState, mdemat.common.fem.SumSpace
+    %   mdemat.custom.execution.KineticState, mdemat.custom.kinetic.WeightedSumSpace
 
     properties (Constant)
         IsMacroComputed = 0b01 % Macro computation mask
@@ -29,6 +29,10 @@ classdef MacroMicroState < mdemat.common.fem.KineticState
         Decomposition % Decomposition levels
         Cache % Precomputed values
         Status % Cache status
+    end
+
+    properties (Access=private)
+        ProjectionRunning = false
     end
 
     properties (Dependent)
@@ -56,14 +60,14 @@ classdef MacroMicroState < mdemat.common.fem.KineticState
             %
             %   obj = MacroMicroState(xDisc, vDisc) creates a macro-micro
             %   state with the specified spatial discretization @a xDisc
-            %   and velocity SumSpace discretization @a vDisc.
+            %   and velocity WeightedSumSpace discretization @a vDisc.
 
             arguments
-                xDisc mdemat.common.fem.FiniteElementSpace
-                vDisc mdemat.common.fem.SumSpace
+                xDisc (1, 1) mdemat.common.fem.Space
+                vDisc (1, 1) mdemat.custom.kinetic.WeightedSumSpace
             end
 
-            obj@mdemat.common.fem.KineticState(xDisc, vDisc);
+            obj@mdemat.custom.execution.KineticState(xDisc, vDisc);
 
             %< Set degrees of freedom following equation: f = u + g
             obj.setDof('U', []); % Macroscopic component
@@ -90,6 +94,19 @@ classdef MacroMicroState < mdemat.common.fem.KineticState
             obj.Decomposition = [];
         end
 
+        function set.Levels(obj,value)
+            obj.assertProjectionIdle();obj.Levels=value;
+        end
+        function set.Decomposition(obj,value)
+            obj.assertProjectionIdle();obj.Decomposition=value;
+        end
+        function set.Cache(obj,value)
+            obj.assertProjectionIdle();obj.Cache=value;
+        end
+        function set.Status(obj,value)
+            obj.assertProjectionIdle();obj.Status=value;
+        end
+
         function newObj = refine(obj, nLevels)
             % REFINE Create refined macro-micro state.
             %
@@ -103,46 +120,24 @@ classdef MacroMicroState < mdemat.common.fem.KineticState
             end
 
             newXDisc = obj.XDisc.refine(nLevels);
-            newObj = mdemat.application.radiation.MacroMicroState(newXDisc, obj.VDisc);
-        end
-        
-        function newObj = copy(obj)
-            % COPY Copy numeric state and scaling without sharing mutable weights.
-            %
-            %   newObj = copy(obj) creates a copy of the MacroMicroState
-            %   with shared immutable element/mesh descriptions, independent
-            %   sum-space weights and copies of DOFs, coefficients and history.
-
-            arguments
-                obj mdemat.application.radiation.MacroMicroState
-            end
-
-            vDisc = mdemat.common.fem.SumSpace(obj.VDisc.Lhs, obj.VDisc.Rhs, ...
-                lhsWeight=obj.VDisc.LhsWeight, rhsWeight=obj.VDisc.RhsWeight);
-            newObj = mdemat.application.radiation.MacroMicroState(obj.XDisc, vDisc);
+            newVDisc=obj.VDisc.copy();
+            newObj=obj.copy();newObj.XDisc=newXDisc;newObj.VDisc=newVDisc;newObj.clearNumericValues();
             newObj.Levels = obj.Levels;
             newObj.Decomposition = obj.Decomposition;
-
-            % Copy DOFs
-            dofNames = fieldnames(obj.Dofs);
-            for i = 1:length(dofNames)
-                name = dofNames{i};
-                newObj.setDof(name, obj.Dofs.(name));
+        end
+        
+        function workspace = stageWorkspace(obj)
+            %STAGEWORKSPACE Independent scratch sharing read-only discretizations.
+            % Construction reads mode metadata but never changes sum weights.
+            % Only this workspace receives candidate U/G, source coefficients
+            % and transient sampling caches. Accepted history/F are not copied.
+            arguments
+                obj (1,1) mdemat.application.radiation.MacroMicroState
             end
-
-            % Copy coefficients
-            coefNames = fieldnames(obj.Coefs);
-            for i = 1:length(coefNames)
-                name = coefNames{i};
-                newObj.setCoefficient(name, obj.Coefs.(name));
-            end
-
-            % Copy history
-            histNames = fieldnames(obj.History);
-            for i = 1:length(histNames)
-                name = histNames{i};
-                newObj.setHistory(name, obj.History.(name));
-            end
+            workspace=obj.copy();workspace.clearNumericData();
+            workspace.Levels=obj.Levels;
+            workspace.Decomposition=obj.Decomposition;
+            workspace.Coefs=obj.Coefs;
         end
 
         function obj = updateHistory(obj, t)
@@ -153,25 +148,21 @@ classdef MacroMicroState < mdemat.common.fem.KineticState
 
             arguments
                 obj mdemat.application.radiation.MacroMicroState
-                t{mustBeNumeric}
+                t (1, 1) {mustBeNumeric, mustBeReal, mustBeFinite}
             end
-
-            obj.History.time(end+1) = t;
 
             m = obj.NVMacroDofs;
             n = obj.NVMicroDofs;
             ne = obj.XDisc.NMeshElements;
-            nxq = obj.XDisc.Element.Volume.NPoints;
-            wxq = obj.XDisc.Element.Volume.Weights;
-            xRef = obj.XDisc.Element.Volume.Nodes;
-            detJac = obj.XDisc.Mesh.computeElementJacobianDeterminants();
+            [xRef,wxq] = obj.spatialQuadrature();
+            nxq = size(xRef,2);
+            detJac = abs(obj.XDisc.Mesh.computeElementJacobianDeterminants());
 
             %< Mass: rho
             rho = obj.density(xRef);
             rho = wxq * reshape(rho, nxq, []);
             rho = detJac(:).' * reshape(rho, ne, []);
             mass = sum(rho);
-            obj.History.mass(end+1) = mass;
 
             %< Coefficient norm; equals a physical energy only with the
             %  appropriate orthonormal, unscaled velocity representation.
@@ -179,19 +170,24 @@ classdef MacroMicroState < mdemat.common.fem.KineticState
 
             if m > 0
                 CU = obj.XDisc.eval(xRef, obj.Dofs.U);
-                CU = wxq * reshape(CU.^2, nxq, []);
+                CU = wxq * reshape(abs(CU).^2, nxq, []);
                 CU = detJac(:).' * reshape(CU, ne, []);
                 freeEnergy = freeEnergy + sum(CU) / 2;
             end
 
             if n > 0
                 CG = obj.XDisc.eval(xRef, obj.Dofs.G);
-                CG = wxq * reshape(CG.^2, nxq, []);
+                CG = wxq * reshape(abs(CG).^2, nxq, []);
                 CG = detJac(:).' * reshape(CG, ne, []);
                 freeEnergy = freeEnergy + sum(CG) / 2;
             end
 
-            obj.History.freeEnergy(end+1) = freeEnergy;
+            % Calculate the whole diagnostic row before committing any slot.
+            history = obj.History;
+            history.time(end+1) = t;
+            history.mass(end+1) = mass;
+            history.freeEnergy(end+1) = freeEnergy;
+            obj.History = history;
         end
 
         function obj = setScaling(obj, epsilon)
@@ -204,6 +200,8 @@ classdef MacroMicroState < mdemat.common.fem.KineticState
                 obj mdemat.application.radiation.MacroMicroState
                 epsilon{mustBePositive}
             end
+
+            obj.assertProjectionIdle();
 
             m = obj.NVMacroDofs;
             n = obj.NVMicroDofs;
@@ -221,6 +219,8 @@ classdef MacroMicroState < mdemat.common.fem.KineticState
                 obj mdemat.application.radiation.MacroMicroState
             end
 
+            obj.assertProjectionIdle();
+
             m = obj.NVMacroDofs;
             n = obj.NVMicroDofs;
 
@@ -229,34 +229,17 @@ classdef MacroMicroState < mdemat.common.fem.KineticState
                 return;
             end
 
-            vBasis = obj.VDisc.Lhs.Element.Approximator.Basis.Lhs;
+            vBasis = obj.VDisc.Lhs.Basis.Lhs;
 
-            switch class(vBasis)
-                case 'mdemat.common.spectral.LegendreBasis'
-                    obj.Levels = [0:m-1, repmat(m, 1, n)];
-                case 'mdemat.common.spectral.FourierBasis'
-                    k = ceil((m - 1) / 2);
-                    l = [0, repelem(1:k, 2)];
-                    obj.Levels(1:m) = l(1:m);
-                    if n > 0
-                        obj.Levels(m+(1:n)) = k + 1;
-                    end
-                case 'mdemat.common.spectral.SphericalHarmonicBasis'
-                    k = 0;
-                    j = 0;
-                    while j < m
-                        s = repmat(k, 1, 2*k + 1);
-                        i = j + 1:min(j + 2*k + 1, m);
-                        obj.Levels(i) = s(1:length(i));
-                        j = j + 2*k + 1;
-                        k = k + 1;
-                    end
-                    if n > 0
-                        obj.Levels(m+(1:n)) = k;
-                    end
-                otherwise
-                    obj.Levels = [0:m-1, repmat(m, 1, n)];
-            end
+            assert(isprop(vBasis, 'ModeDegrees'), ...
+                'MdeMat:Radiation:UnsupportedModeMetadata', ...
+                'The macro basis must declare its mathematical mode degrees.');
+            degrees = vBasis.ModeDegrees(:).';
+            assert(numel(degrees) == m && all(isfinite(degrees)) && ...
+                all(degrees >= 0 & degrees == fix(degrees)), ...
+                'MdeMat:Radiation:InvalidModeMetadata', ...
+                'One nonnegative integer degree is required per macro mode.');
+            obj.Levels = [degrees, repmat(max(degrees)+1, 1, n)];
         end
 
         function obj = setDecomposition(obj, mode)
@@ -264,12 +247,14 @@ classdef MacroMicroState < mdemat.common.fem.KineticState
             %
             %   obj = setDecomposition(obj, mode) sets the decomposition
             %   levels based on the decomposition @a mode. Valid modes are
-            %   'none', 'normal', 'diffusive', and 'hilbert'.
+            %   '' (disabled), 'partial', and 'full'.
 
             arguments
                 obj mdemat.application.radiation.MacroMicroState
                 mode char{mustBeMember(mode, {'', 'partial', 'full'})}
             end
+
+            obj.assertProjectionIdle();
 
             m = obj.NVMacroDofs;
             n = obj.NVMicroDofs;
@@ -301,8 +286,9 @@ classdef MacroMicroState < mdemat.common.fem.KineticState
 
             if m > 0 && n == 0
                 U = obj.Dofs.U;
-                U = obj.XDisc.eval(xRef, U); % (nx*nq, m)
-                F = obj.VDisc.evalLhs(v, U.');
+                U = obj.XDisc.eval(xRef, U); % Stored macro moments.
+                coefficients = obj.macroCoefficients(U.');
+                F = obj.VDisc.Lhs.eval(v, coefficients);
             elseif m == 0 && n > 0
                 G = obj.Dofs.G;
                 G = obj.XDisc.eval(xRef, G); % (nx*nq, n)
@@ -312,39 +298,54 @@ classdef MacroMicroState < mdemat.common.fem.KineticState
                 U = obj.XDisc.eval(xRef, U); % (nx*nq, m)
                 G = obj.Dofs.G;
                 G = obj.XDisc.eval(xRef, G); % (nx*nq, n)
-                F = obj.VDisc.eval(v, U.', G.'); % (nx*nq, nv)
+                coefficients = obj.macroCoefficients(U.');
+                F = obj.VDisc.Lhs.eval(v, coefficients) + ...
+                    obj.VDisc.evalRhs(v, G.'); % (nx*nq, nv)
             end
         end
 
         function dofs = historyDofs(obj, packed)
             % HISTORYDOFS Reconstruct derived F from accepted U/G history.
-            m = obj.NVMacroDofs;
-            n = obj.NVMicroDofs;
-            values = reshape(packed, obj.NXDofs, m+n);
+            layout = obj.coefficientLayout(["U", "G"]);
+            blocks = historyDofs@mdemat.custom.execution.SpatialState(obj, packed, layout);
             snapshot = obj.copy();
-            snapshot.Dofs.U = values(:, 1:m);
-            snapshot.Dofs.G = values(:, m+(1:n));
+            snapshot.Dofs.U = blocks.U;
+            snapshot.Dofs.G = blocks.G;
             snapshot.kineticReconstruct();
             dofs = snapshot.Dofs;
         end
 
-        function rho = density(obj, xRef)
-            % DENSITY Compute macroscopic density.
-            %
-            %   rho = density(obj, xRef) computes the macroscopic density
-            %   at reference points @a xRef.
+        function rho = density(obj, xRef, options)
+            % DENSITY Sum the physical angular integral of each summand.
+            %   Each space uses its own rule, preserving resolved macro
+            %   moments when the micro rule undersamples those modes.
+            %   Include both summand weights and off-manifold micro moments;
+            %   contract angular moments before one spatial evaluation.
 
-            m = obj.NVMacroDofs;
-            
-            if m > 0
-                rho = obj.XDisc.eval(xRef, obj.Dofs.U(:, 1));
-            else
-                w = obj.VDisc.Rhs.Element.Volume.Weights;
-                v = obj.VDisc.Rhs.Element.Volume.Nodes;
-                % Evaluate the accepted micro state, not a possibly stale F cache.
-                F = obj.distribution(xRef, v);
-                rho = F * w(:);
+            arguments
+                obj mdemat.application.radiation.MacroMicroState
+                xRef {mustBeNumeric}
+                options.EI = (1:obj.XDisc.NMeshElements).'
             end
+
+            coefficients = zeros(obj.NXDofs,1);
+            if obj.NVMacroDofs > 0
+                moments = angularDensityMoments(obj.VDisc.Lhs);
+                % U stores macro moments; weights apply before M^{-1}.
+                moments = obj.VDisc.Lhs.Mass.'\moments;
+                if ~isempty(obj.VDisc.LhsWeight)
+                    moments = moments.*obj.VDisc.LhsWeight;
+                end
+                coefficients = obj.Dofs.U*moments;
+            end
+            if obj.NVMicroDofs > 0
+                moments = angularDensityMoments(obj.VDisc.Rhs);
+                if ~isempty(obj.VDisc.RhsWeight)
+                    moments = moments.*obj.VDisc.RhsWeight;
+                end
+                coefficients = coefficients+obj.Dofs.G*moments;
+            end
+            rho = obj.XDisc.eval(xRef,coefficients,EI=options.EI);
         end
 
         function obj = kineticReconstruct(obj, options)
@@ -355,50 +356,28 @@ classdef MacroMicroState < mdemat.common.fem.KineticState
 
             if isempty(options.v)
                 if ~isempty(obj.VDisc.Rhs)
-                    v = obj.VDisc.Rhs.Element.Volume.Nodes;
+                    v = obj.VDisc.Rhs.Projection.Nodes;
                 else
-                    v = obj.VDisc.Lhs.Element.Volume.Nodes;
+                    v = obj.VDisc.Lhs.Projection.Nodes;
                 end
             else
                 v = options.v;
             end
 
-            m = obj.NVMacroDofs;
-            n = obj.NVMicroDofs;
-            nl = obj.XDisc.NLocalDofs;
-            ne = obj.XDisc.NMeshElements;
-            xRef = obj.XDisc.Element.Volume.Nodes;
-            
-            if m > 0 && n == 0
-                U = obj.Dofs.U;
-                U = obj.XDisc.eval(xRef, U); % (nx*nq, m)
-                F = obj.VDisc.evalLhs(v, U.');
-            elseif m == 0 && n > 0
-                G = obj.Dofs.G;
-                G = obj.XDisc.eval(xRef, G); % (nx*nq, n)
-                F = obj.VDisc.evalRhs(v, G.');
-            else
-                U = obj.Dofs.U;
-                U = obj.XDisc.eval(xRef, U); % (nx*nq, m)
-                G = obj.Dofs.G;
-                G = obj.XDisc.eval(xRef, G); % (nx*nq, n)
-                F = obj.VDisc.eval(v, U.', G.'); % (nx*nq, nv)
+            % Angular reconstruction is linear and commutes with every
+            % scalar spatial basis. Act on coefficients directly: sampling
+            % and projecting back only adds work and quadrature roundoff.
+            F = zeros(obj.XDisc.NGlobalDofs,size(v,2),'like',obj.Dofs.U);
+            if obj.NVMacroDofs > 0
+                coefficients = obj.macroCoefficients(obj.Dofs.U.');
+                F = obj.VDisc.Lhs.eval(v,coefficients);
             end
-            
-            A = obj.XDisc.Element.Approximator;
-            switch A.Type
-                case 'modal'
-                    D = obj.XDisc.Element.Volume;
-                    F = A.embed(F, D.Values, D.Weights);
-                case 'nodal'
-                    F = A.embed(F);
-                otherwise
-                    error('physics:radiation:UnsupportedProjector', ...
-                        'Projector type %s not supported.', A.Type);
+            if obj.NVMicroDofs > 0
+                F = F+obj.VDisc.evalRhs(v,obj.Dofs.G.');
             end
-            
-            F = A.fit(F);
-            F = reshape(F, nl*ne, []);
+            assert(isequal(size(F),[obj.XDisc.NGlobalDofs,size(v,2)]), ...
+                'mdemat:radiation:ReconstructionShape', ...
+                'Reconstructed coefficients require spatial rows and angular columns.');
             obj.Dofs.F = F;
         end
 
@@ -408,6 +387,8 @@ classdef MacroMicroState < mdemat.common.fem.KineticState
             arguments
                 obj mdemat.application.radiation.MacroMicroState
             end
+
+            obj.assertProjectionIdle();
 
             obj.Cache = [];
             obj.Status = 0b00;
@@ -428,6 +409,8 @@ classdef MacroMicroState < mdemat.common.fem.KineticState
                 options.v double = []
                 options.t double = 0
             end
+
+            obj.assertProjectionIdle();
 
             ng = obj.XDisc.NGlobalDofs;
             m = obj.NVMacroDofs;
@@ -460,8 +443,8 @@ classdef MacroMicroState < mdemat.common.fem.KineticState
                     obj.Cache.F(:, k) = obj.XDisc.fit(fk);
                 end
 
-                S = obj.VDisc.Lhs.Element.Approximator.embed(obj.Cache.F.', B, w);
-                obj.Cache.C = obj.VDisc.Lhs.Element.Approximator.project(S);
+                S = mdemat.common.integrate.sampleToMoments(obj.Cache.F.', B, w);
+                obj.Cache.C = obj.VDisc.Lhs.solveMoments(S);
             end
 
             %< For micro coefficients, evaluate f at micro velocity nodes
@@ -498,12 +481,14 @@ classdef MacroMicroState < mdemat.common.fem.KineticState
                 options.t double = 0
             end
 
+            obj.assertProjectionIdle();
+
             m = obj.NVMacroDofs;
             n = obj.NVMicroDofs;
 
             if isempty(options.x)
-                I = obj.XDisc.Mesh.AllElementMultiIndices;
-                xRef = obj.XDisc.Element.Volume.Nodes;
+                I = (1:obj.XDisc.NMeshElements).';
+                xRef = obj.spatialQuadrature();
                 XX = obj.XDisc.Mesh.collocate(xRef, I);
             else
                 XX = options.x;
@@ -550,8 +535,8 @@ classdef MacroMicroState < mdemat.common.fem.KineticState
                 end
                 obj.Cache.F = reshape(obj.Cache.F, size(XX, 2), []);
 
-                S = obj.VDisc.Lhs.Element.Approximator.embed(obj.Cache.F.', B, w);
-                obj.Cache.C = obj.VDisc.Lhs.Element.Approximator.project(S);
+                S = mdemat.common.integrate.sampleToMoments(obj.Cache.F.', B, w);
+                obj.Cache.C = obj.VDisc.Lhs.solveMoments(S);
             end
 
             %< For micro coefficients, evaluate f at micro velocity nodes
@@ -590,24 +575,55 @@ classdef MacroMicroState < mdemat.common.fem.KineticState
                 options.t double = 0
             end
 
+            obj.assertProjectionIdle();
+
             m = obj.NVMacroDofs;
             n = obj.NVMicroDofs;
-            nl = obj.XDisc.NLocalDofs;
             t = options.t;
 
             %< Get boundary nodes
-            EI = obj.XDisc.Mesh.getBoundaryElements(LFI);
-            xRef = obj.XDisc.Element.Flux(LFI).Nodes;
-            if ~isempty(options.x)
-                XX = options.x;
+            face = mdemat.custom.dg.boundaryFacePlan(obj.XDisc,LFI);
+            EI = face.Elements;
+            if isempty(obj.XDisc.Element.Recipe)
+                % Reading owned trace nodes must not invoke an overridable
+                % mathematical flux stage on a derived explicit element.
+                xRef = obj.XDisc.Element.Flux(LFI).Nodes;
+                if isempty(options.x)
+                    XX = obj.XDisc.Mesh.collocate(xRef,EI);
+                else
+                    XX = options.x;
+                end
             else
-                XX = obj.XDisc.Mesh.collocate(xRef, EI);
+                if isempty(options.x)
+                    batch = mdemat.common.fem.facetQuadrature(obj.XDisc,face.FacetIds.');
+                    XX = reshape(batch.Boundary.Coordinates,obj.NXDims,[]);
+                else
+                    XX = options.x;
+                end
+                % Native DG assembly supplies one physical face at a time.
+                % Locate those actual points, rather than assuming the full
+                % Grid batch or identical reference-face point ordering.
+                location = mdemat.common.geometry.locatePoints(obj.XDisc.Mesh,XX);
+                keep = ismember(location.Cells,face.Elements);
+                points = location.PointIndices(keep);
+                cells = location.Cells(keep);
+                [points,order] = sort(points);cells=cells(order);
+                assert(isequal(points,1:size(XX,2)), ...
+                    'mdemat:radiation:TraceLocation', ...
+                    'Every boundary sample must belong to one selected face owner.');
+                reference = location.ReferenceCoordinates(:,keep);
+                xRef = reference(:,order);
+                [~,positions] = ismember(cells,face.Elements);
+                face.Elements = cells(:);
+                face.Normals = face.Normals(:,positions);
+                face.Pointwise = true;
+                EI = face.Elements;
             end
             nxx = size(XX, 2);
 
             if m > 0 && n > 0 && isempty(options.v)
                 obj.lazyTraceEvaluateMixed( ...
-                    LFI, f, EI, xRef, XX, nxx, t);
+                    face, f, xRef, XX, nxx, t);
                 return;
             end
 
@@ -625,38 +641,39 @@ classdef MacroMicroState < mdemat.common.fem.KineticState
 
             if nargin(f) == 2
                 obj.Cache.F = f(X, V);
-            elseif nargin(f) == 3
+            else
+                % Three-argument and variadic kinetic boundary callbacks.
                 obj.Cache.F = f(X, V, t);
             end
             obj.Cache.F = reshape(obj.Cache.F, nxx, []);
 
-            %< NOTE: ONLY WORK FOR GRID CASE!!!
-            if isa(obj.XDisc.Mesh, 'mdemat.data.mesh.Grid')
-                normal = obj.XDisc.Mesh.computeOutwardNormals(EI, LFI);
-                K = bsxfun(@plus, (EI(:).' - 1)*nl, (1:nl).');
-                Jo = find(sum(normal .* VV, 1) > 0);
-                if ~isempty(Jo)
-                    if m > 0 && n == 0
-                        %< Macro-only case
-                        Vo = obj.VDisc.Lhs.Element.Volume.Nodes(:, Jo);
-                        Co = obj.XDisc.eval(xRef, obj.Dofs.U(K(:), :), EI=EI);
-                        P = obj.VDisc.Lhs.Element.Approximator;
-                        Uo = P.project(Co.');
-                        obj.Cache.F(:, Jo) = obj.VDisc.Lhs.eval(Vo, Uo);
-                    elseif m == 0 && n > 0
-                        %< Micro-only case: nothing to do (outflow from BC)
-                    end
+            % Facet normals vary between cells of the same reference-face
+            % label on an unstructured mesh. Scatter the element normals to
+            % point rows before choosing incoming/outgoing velocity samples.
+            outgoing = obj.traceOutflowMask(face, nxx, VV);
+            if any(outgoing,'all')
+                if m > 0 && n == 0
+                    Co = obj.traceSpatialValues(obj.Dofs.U,face,xRef);
+                    Uo = obj.macroCoefficients(Co.');
+                    internal = obj.VDisc.Lhs.eval(obj.VDisc.Lhs.Projection.Nodes,Uo);
+                    assert(isequal(size(internal),size(obj.Cache.F)), ...
+                        'mdemat:radiation:TraceShape','Trace values require point rows and velocity columns.');
+                    obj.Cache.F(outgoing) = internal(outgoing);
+                elseif m == 0 && n > 0
+                    coefficients = obj.traceSpatialValues(obj.Dofs.G,face,xRef);
+                    internal = obj.VDisc.evalRhs(obj.VDisc.Rhs.Projection.Nodes,coefficients.');
+                    assert(isequal(size(internal),size(obj.Cache.F)), ...
+                        'mdemat:radiation:TraceShape','Trace values require point rows and velocity columns.');
+                    obj.Cache.F(outgoing) = internal(outgoing);
                 end
-            else
-                assert(all(0, 'all'), 'mdemat:application:radiation:MacroMicroState:InvalidMesh', '%s', 'Only support grid!');
             end
 
             %< Project to macro coefficients
             if m > 0
                 B = obj.VLhsBasisValues;
                 w = obj.VLhsWeights;
-                S = obj.VDisc.Lhs.Element.Approximator.embed(obj.Cache.F.', B, w);
-                obj.Cache.C = obj.VDisc.Lhs.Element.Approximator.project(S);
+                S = mdemat.common.integrate.sampleToMoments(obj.Cache.F.', B, w);
+                obj.Cache.C = obj.VDisc.Lhs.solveMoments(S);
             end
         end
 
@@ -678,6 +695,8 @@ classdef MacroMicroState < mdemat.common.fem.KineticState
                 options.t double = 0
             end
 
+            [workspace,projectionGuard]=obj.projectionWorkspace(); %#ok<NASGU>
+
             m = obj.NVMacroDofs;
 
             if m == 0
@@ -685,16 +704,11 @@ classdef MacroMicroState < mdemat.common.fem.KineticState
                 return;
             end
 
-            if isempty(obj.Cache) || bitand(obj.Status, obj.IsMacroComputed)
-                obj.lazyFit(f, x=options.x, v=options.v, t=options.t);
-            end
+            % Detached actual-class scratch owns only this projection candidate.
+            workspace.lazyFit(f, x=options.x, v=options.v, t=options.t);
 
-            U = obj.macroImpl();
+            U = workspace.macroImpl();
 
-            obj.Status = bitor(obj.Status, obj.IsMacroComputed);
-            if bitand(obj.Status, obj.IsAllComputed)
-                obj.reset();
-            end
         end
 
         function G = microFit(obj, f, options)
@@ -715,6 +729,8 @@ classdef MacroMicroState < mdemat.common.fem.KineticState
                 options.t double = 0
             end
 
+            [workspace,projectionGuard]=obj.projectionWorkspace(); %#ok<NASGU>
+
             n = obj.NVMicroDofs;
 
             if n == 0
@@ -722,16 +738,11 @@ classdef MacroMicroState < mdemat.common.fem.KineticState
                 return;
             end
 
-            if isempty(obj.Cache) || bitand(obj.Status, obj.IsMicroComputed)
-                obj.lazyFit(f, x=options.x, v=options.v, t=options.t);
-            end
+            % Detached actual-class scratch owns only this projection candidate.
+            workspace.lazyFit(f, x=options.x, v=options.v, t=options.t);
 
-            G = obj.microImpl();
+            G = workspace.microImpl();
 
-            obj.Status = bitor(obj.Status, obj.IsMicroComputed);
-            if bitand(obj.Status, obj.IsAllComputed)
-                obj.reset();
-            end
         end
 
         function U = macroFEval(obj, f, options)
@@ -752,6 +763,8 @@ classdef MacroMicroState < mdemat.common.fem.KineticState
                 options.t double = 0
             end
 
+            [workspace,projectionGuard]=obj.projectionWorkspace(); %#ok<NASGU>
+
             m = obj.NVMacroDofs;
 
             if m == 0
@@ -759,16 +772,11 @@ classdef MacroMicroState < mdemat.common.fem.KineticState
                 return;
             end
 
-            if isempty(obj.Cache) || bitand(obj.Status, obj.IsMacroComputed)
-                obj.lazyFEval(f, x=options.x, v=options.v, t=options.t);
-            end
+            % Detached actual-class scratch owns only this projection candidate.
+            workspace.lazyFEval(f, x=options.x, v=options.v, t=options.t);
 
-            U = obj.macroImpl();
+            U = workspace.macroImpl();
 
-            obj.Status = bitor(obj.Status, obj.IsMacroComputed);
-            if bitand(obj.Status, obj.IsAllComputed)
-                obj.reset();
-            end
         end
 
         function G = microFEval(obj, f, options)
@@ -789,6 +797,8 @@ classdef MacroMicroState < mdemat.common.fem.KineticState
                 options.t double = 0
             end
 
+            [workspace,projectionGuard]=obj.projectionWorkspace(); %#ok<NASGU>
+
             n = obj.NVMicroDofs;
 
             if n == 0 && isempty(options.v)
@@ -796,23 +806,17 @@ classdef MacroMicroState < mdemat.common.fem.KineticState
                 return;
             end
 
-            if isempty(obj.Cache) || bitand(obj.Status, obj.IsMicroComputed)
-                obj.lazyFEval(f, x=options.x, v=options.v, t=options.t);
-            end
+            % Detached actual-class scratch owns only this projection candidate.
+            workspace.lazyFEval(f, x=options.x, v=options.v, t=options.t);
 
             %< When specific velocity is provided, return raw function values
             if ~isempty(options.v)
-                G = obj.Cache.F;
-                obj.reset();
+                G = workspace.Cache.F;
                 return;
             end
 
-            G = obj.microImpl();
+            G = workspace.microImpl();
 
-            obj.Status = bitor(obj.Status, obj.IsMicroComputed);
-            if bitand(obj.Status, obj.IsAllComputed)
-                obj.reset();
-            end
         end
 
         function U = macroTraceEvaluate(obj, i, f, options)
@@ -832,6 +836,8 @@ classdef MacroMicroState < mdemat.common.fem.KineticState
                 options.w double = []
             end
 
+            [workspace,projectionGuard]=obj.projectionWorkspace(); %#ok<NASGU>
+
             m = obj.NVMacroDofs;
 
             if m == 0
@@ -839,17 +845,11 @@ classdef MacroMicroState < mdemat.common.fem.KineticState
                 return;
             end
 
-            if isempty(obj.Cache) || bitand(obj.Status, obj.IsMacroComputed)
-                obj.lazyTraceEvaluate(i, f, x=options.x, v=options.v, t=options.t);
-            end
+            % Detached actual-class scratch owns only this projection candidate.
+            workspace.lazyTraceEvaluate(i, f, x=options.x, v=options.v, t=options.t);
 
-            M = obj.VDisc.Lhs.Element.Approximator.Mass;
-            U = (M * obj.Cache.C).';
+            U = workspace.macroImpl();
 
-            obj.Status = bitor(obj.Status, obj.IsMacroComputed);
-            if bitand(obj.Status, obj.IsAllComputed)
-                obj.reset();
-            end
         end
 
         function F = kineticFEval(obj, f, options)
@@ -871,13 +871,14 @@ classdef MacroMicroState < mdemat.common.fem.KineticState
                 options.t double = 0
             end
 
+            [workspace,projectionGuard]=obj.projectionWorkspace(); %#ok<NASGU>
+
             if isempty(options.v)
                 options.v = obj.VRhsNodes;
             end
 
-            obj.lazyFEval(f, x=options.x, v=options.v, t=options.t);
-            F = obj.Cache.F;
-            obj.reset();
+            workspace.lazyFEval(f, x=options.x, v=options.v, t=options.t);
+            F = workspace.Cache.F;
         end
 
         function G = microTraceEvaluate(obj, i, f, options)
@@ -897,6 +898,8 @@ classdef MacroMicroState < mdemat.common.fem.KineticState
                 options.w double = []
             end
 
+            [workspace,projectionGuard]=obj.projectionWorkspace(); %#ok<NASGU>
+
             n = obj.NVMicroDofs;
 
             if n == 0
@@ -904,29 +907,20 @@ classdef MacroMicroState < mdemat.common.fem.KineticState
                 return;
             end
 
-            if isempty(obj.Cache) || bitand(obj.Status, obj.IsMicroComputed)
-                obj.lazyTraceEvaluate(i, f, x=options.x, v=options.v, t=options.t);
-            end
+            % Detached actual-class scratch owns only this projection candidate.
+            workspace.lazyTraceEvaluate(i, f, x=options.x, v=options.v, t=options.t);
 
-            m = obj.NVMacroDofs;
-            if m > 0
-                V = obj.VDisc.Rhs.Element.Volume.Nodes;
-                G = obj.VDisc.invRhs(obj.Cache.F, V, obj.Cache.C);
-            else
-                G = obj.Cache.F;
-            end
-            
-            obj.Status = bitor(obj.Status, obj.IsMicroComputed);
-            if bitand(obj.Status, obj.IsAllComputed)
-                obj.reset();
-            end
+            % invRhs returns weighted physical samples, not micro DOFs.
+            % Project/interpolate the residual and remove the configured
+            % right-summand scaling exactly as for volume evaluation.
+            G = workspace.microImpl();
         end
     
-        function obj = lazyTraceEvaluateMixed(obj, LFI, f, EI, xRef, XX, nxx, t)
+        function obj = lazyTraceEvaluateMixed(obj, face, f, xRef, XX, nxx, t)
             % LAZYTRACEEVALUATEMIXED Trace evaluation for macro-micro case
             % with separate velocity quadrature nodes.
 
-            nl = obj.XDisc.NLocalDofs;
+            obj.assertProjectionIdle();
             nArgs = nargin(f);
 
             VV_M = obj.VLhsNodes;
@@ -952,32 +946,27 @@ classdef MacroMicroState < mdemat.common.fem.KineticState
             end
             F_u = reshape(F_u, nxx, []);
 
-            %< Handle outflow
-            assert(all(isa(obj.XDisc.Mesh, 'mdemat.data.mesh.Grid'), 'all'), ...
-                'mdemat:application:radiation:MacroMicroState:InvalidMesh', '%s', 'Only support grid!');
+            % Outflow is a point-by-velocity mask, not one velocity list
+            % shared by all cells carrying this reference-face label.
+            Co = obj.traceSpatialValues(obj.Dofs.U,face,xRef);
+            Uo = obj.macroCoefficients(Co.');
+            Go = obj.traceSpatialValues(obj.Dofs.G,face,xRef).';
 
-            normal = obj.XDisc.Mesh.computeOutwardNormals(EI, LFI);
-            K = bsxfun(@plus, (EI(:).' - 1)*nl, (1:nl).');
-
-            Co = obj.XDisc.eval(xRef, obj.Dofs.U(K(:), :), EI=EI);
-            P = obj.VDisc.Lhs.Element.Approximator;
-            Uo = P.project(Co.');
-
-            %< Outflow at macro velocity nodes
-            Jo_M = find(sum(normal .* VV_M, 1) > 0);
-            if ~isempty(Jo_M)
-                Vo_M = obj.VDisc.Lhs.Element.Volume.Nodes(:, Jo_M);
-                Go_all = obj.XDisc.eval(xRef, obj.Dofs.G(K(:), :), EI=EI);
-                Go_at_M = obj.VDisc.Rhs.eval(Vo_M, Go_all.');
-                F_M(:, Jo_M) = obj.VDisc.Lhs.eval(Vo_M, Uo) + Go_at_M;
+            outgoing = obj.traceOutflowMask(face,nxx,VV_M);
+            if any(outgoing,'all')
+                chart = obj.VDisc.Lhs.Projection.Nodes;
+                internal = obj.VDisc.Lhs.eval(chart,Uo)+obj.VDisc.evalRhs(chart,Go);
+                assert(isequal(size(internal),size(F_M)), ...
+                    'mdemat:radiation:TraceShape','Macro trace values require point rows and velocity columns.');
+                F_M(outgoing) = internal(outgoing);
             end
-
-            %< Outflow at micro velocity nodes
-            Jo_u = find(sum(normal .* VV_u, 1) > 0);
-            if ~isempty(Jo_u)
-                Vo_u = obj.VDisc.Rhs.Element.Volume.Nodes(:, Jo_u);
-                Go = obj.XDisc.eval(xRef, obj.Dofs.G(K(:), Jo_u), EI=EI);
-                F_u(:, Jo_u) = obj.VDisc.Lhs.eval(Vo_u, Uo) + Go;
+            outgoing = obj.traceOutflowMask(face,nxx,VV_u);
+            if any(outgoing,'all')
+                chart = obj.VDisc.Rhs.Projection.Nodes;
+                internal = obj.VDisc.Lhs.eval(chart,Uo)+obj.VDisc.evalRhs(chart,Go);
+                assert(isequal(size(internal),size(F_u)), ...
+                    'mdemat:radiation:TraceShape','Micro trace values require point rows and velocity columns.');
+                F_u(outgoing) = internal(outgoing);
             end
 
             %< Store micro values in Cache.F
@@ -986,8 +975,44 @@ classdef MacroMicroState < mdemat.common.fem.KineticState
             %< Project macro from F_M
             B = obj.VLhsBasisValues;
             w = obj.VLhsWeights;
-            S = obj.VDisc.Lhs.Element.Approximator.embed(F_M.', B, w);
-            obj.Cache.C = obj.VDisc.Lhs.Element.Approximator.project(S);
+            S = mdemat.common.integrate.sampleToMoments(F_M.', B, w);
+            obj.Cache.C = obj.VDisc.Lhs.solveMoments(S);
+        end
+
+        function [nodes,weights] = spatialQuadrature(obj)
+            % Native recipes and explicit expansions share reference measure.
+            element = obj.XDisc.Element;
+            if isempty(element.Recipe)
+                rule = element.volumeData();nodes=rule.Nodes;weights=rule.Weights;
+            else
+                [nodes,weights] = mdemat.common.fem.referenceRule( ...
+                    element.CellType,2*element.EmbeddedSuperdegree+2);
+            end
+        end
+
+        function values = traceSpatialValues(obj,coefficients,face,nodes)
+            if ~isfield(face,'Pointwise')
+                values = obj.XDisc.eval(nodes,coefficients,EI=face.Elements,coefficientLayout='global');
+                return
+            end
+            values = zeros(numel(face.Elements),size(coefficients,2),'like',coefficients);
+            for cellId = unique(face.Elements).'
+                rows = find(face.Elements==cellId);
+                values(rows,:) = obj.XDisc.eval(nodes(:,rows),coefficients, ...
+                    EI=cellId,coefficientLayout='global');
+            end
+        end
+
+        function mask = traceOutflowMask(~,face,nPoints,velocities)
+            % Physical point rows are grouped by element, exactly as collocate.
+            count=numel(face.Elements);
+            if count==0
+                assert(nPoints==0,'mdemat:radiation:TraceShape','An empty face selection has no physical points.');
+                mask=false(0,size(velocities,2));return
+            end
+            assert(mod(nPoints,count)==0,'mdemat:radiation:TraceShape', ...
+                'Trace points must have the same reference sample count per selected cell.');
+            mask=repelem((face.Normals.'*velocities)>0,nPoints/count,1);
         end
 
         function U = macroImpl(obj)
@@ -998,9 +1023,13 @@ classdef MacroMicroState < mdemat.common.fem.KineticState
                 obj mdemat.application.radiation.MacroMicroState
             end
 
-            M = obj.VDisc.Lhs.Element.Approximator.Mass;
+            obj.assertProjectionIdle();
+
+            M = obj.VDisc.Lhs.Mass;
             U = (M * obj.Cache.C).';
             if ~isempty(obj.VDisc.LhsWeight)
+                assert(all(obj.VDisc.LhsWeight~=0),'mdemat:radiation:SingularMacroScaling', ...
+                    'Recovering macro coefficients requires nonzero summand weights.');
                 U = U ./ obj.VDisc.LhsWeight(:).';
             end
         end
@@ -1023,6 +1052,8 @@ classdef MacroMicroState < mdemat.common.fem.KineticState
                 obj mdemat.application.radiation.MacroMicroState
             end
 
+            obj.assertProjectionIdle();
+
             m = obj.NVMacroDofs;
             n = obj.NVMicroDofs;
 
@@ -1031,21 +1062,23 @@ classdef MacroMicroState < mdemat.common.fem.KineticState
                 return;
             end
 
-            V = obj.VDisc.Rhs.Element.Volume.Nodes;
+            V = obj.VDisc.Rhs.Projection.Nodes;
             F = obj.Cache.F;
             if m > 0
                 C = obj.Cache.C;
                 F = F - obj.VDisc.Lhs.eval(V, C);
             end
-            approximator = obj.VDisc.Rhs.Element.Approximator;
-            if strcmp(approximator.Type, 'modal')
-                quadrature = obj.VDisc.Rhs.Element.Volume;
-                embedded = approximator.embed(F.', quadrature.Values, quadrature.Weights);
+            sampleSpace = obj.VDisc.Rhs;
+            if strcmp(sampleSpace.RepresentationType, 'modal')
+                quadrature = obj.VDisc.Rhs.Projection;
+                embedded=mdemat.common.integrate.sampleToMoments(F.',quadrature.Values,quadrature.Weights);
+                G=sampleSpace.solveMoments(embedded).';
             else
-                embedded = approximator.embed(F.');
+                G=sampleSpace.fitSamples(F.').';
             end
-            G = approximator.fit(embedded).';
             if ~isempty(obj.VDisc.RhsWeight)
+                assert(all(obj.VDisc.RhsWeight~=0),'mdemat:radiation:SingularMicroScaling', ...
+                    'Recovering micro coefficients requires nonzero summand weights.');
                 G = G ./ obj.VDisc.RhsWeight(:).';
             end
         end
@@ -1102,10 +1135,11 @@ classdef MacroMicroState < mdemat.common.fem.KineticState
             end
 
             nxd = obj.NXDims;
-            V = obj.VDisc.Lhs.Element.Volume.Nodes;
-            G = obj.VDisc.Lhs.Element.Geometry;
+            projection=obj.VDisc.Lhs.Projection;
+            V = projection.Nodes;
+            G = obj.VDisc.Lhs.Domain;
             if isa(G, 'mdemat.data.geometry.Sphere')
-                coordinates = obj.VDisc.Lhs.Element.Volume.Rule.Coord;
+                coordinates = projection.Rule.Coord;
                 if strcmpi(coordinates, 'cossph')
                     zenith = 1:G.NDims-2;
                     V(zenith, :) = acos(-V(zenith, :));
@@ -1125,7 +1159,7 @@ classdef MacroMicroState < mdemat.common.fem.KineticState
                 return;
             end
 
-            w = obj.VDisc.Lhs.Element.Volume.Weights;
+            w = obj.VDisc.Lhs.Projection.Weights;
         end
 
         function B = get.VLhsBasisValues(obj)
@@ -1137,7 +1171,7 @@ classdef MacroMicroState < mdemat.common.fem.KineticState
                 return;
             end
 
-            B = obj.VDisc.Lhs.Element.Volume.Values;
+            B = obj.VDisc.Lhs.Projection.Values;
         end
 
         function M = get.VLhsMass(obj)
@@ -1149,7 +1183,7 @@ classdef MacroMicroState < mdemat.common.fem.KineticState
                 return;
             end
 
-            M = obj.VDisc.Lhs.Element.Approximator.Mass;
+            M = obj.VDisc.Lhs.Mass;
         end
 
         function V = get.VRhsNodes(obj)
@@ -1162,10 +1196,11 @@ classdef MacroMicroState < mdemat.common.fem.KineticState
             end
 
             nxd = obj.NXDims;
-            V = obj.VDisc.Rhs.Element.Volume.Nodes;
-            G = obj.VDisc.Rhs.Element.Geometry;
+            projection=obj.VDisc.Rhs.Projection;
+            V = projection.Nodes;
+            G = obj.VDisc.Rhs.Domain;
             if isa(G, 'mdemat.data.geometry.Sphere')
-                coordinates = obj.VDisc.Rhs.Element.Volume.Rule.Coord;
+                coordinates = projection.Rule.Coord;
                 if strcmpi(coordinates, 'cossph')
                     zenith = 1:G.NDims-2;
                     V(zenith, :) = acos(-V(zenith, :));
@@ -1185,7 +1220,7 @@ classdef MacroMicroState < mdemat.common.fem.KineticState
                 return;
             end
 
-            w = obj.VDisc.Rhs.Element.Volume.Weights;
+            w = obj.VDisc.Rhs.Projection.Weights;
         end
 
         function B = get.VRhsBasisValues(obj)
@@ -1197,7 +1232,7 @@ classdef MacroMicroState < mdemat.common.fem.KineticState
                 return;
             end
 
-            B = obj.VDisc.Rhs.Element.Volume.Values;
+            B = obj.VDisc.Rhs.Projection.Values;
         end
 
         function V = get.VNodes(obj)
@@ -1245,11 +1280,96 @@ classdef MacroMicroState < mdemat.common.fem.KineticState
                 obj mdemat.application.radiation.MacroMicroState
                 options.omitCallbacks (1, 1) logical = false
             end
-            record = snapshot@mdemat.common.fem.KineticState(obj, ...
+            record = snapshot@mdemat.custom.execution.KineticState(obj, ...
                 omitCallbacks=options.omitCallbacks);
             record.kind = 'macro-micro';
             record.parameters.levels = obj.Levels;
             record.parameters.decomposition = obj.Decomposition;
+        end
+    end
+
+    methods (Access=private)
+        function [workspace,guard]=projectionWorkspace(obj)
+            obj.assertProjectionIdle();obj.ProjectionRunning=true;
+            guard=onCleanup(@()obj.endProjection());
+            % copy preserves the actual method's private parameters and trace
+            % coefficients. copyElement detaches summand weights and clears
+            % only transient sampling caches; accepted data are never changed.
+            workspace=obj.copy();
+        end
+        function assertProjectionIdle(obj)
+            if obj.ProjectionRunning
+                error('mdemat:radiation:ProjectionBusy','An active projection cannot be reentered or reconfigured from its callbacks.');
+            end
+        end
+        function endProjection(obj),obj.ProjectionRunning=false;end
+    end
+
+    methods (Access = protected)
+        function result=copyElement(obj)
+            result=copyElement@mdemat.custom.execution.State(obj);
+            result.VDisc=obj.VDisc.copy();
+            result.ProjectionRunning=false;result.Cache=struct();result.Status=0;
+        end
+        function value=captureAdditionalWorkspace(obj)
+            value=struct('Levels',obj.Levels,'Decomposition',obj.Decomposition, ...
+                'Cache',obj.Cache,'Status',obj.Status, ...
+                'LhsWeight',obj.VDisc.LhsWeight,'RhsWeight',obj.VDisc.RhsWeight);
+        end
+        function restoreAdditionalWorkspace(obj,value)
+            obj.assertProjectionIdle();
+            expected={'Levels';'Decomposition';'Cache';'Status';'LhsWeight';'RhsWeight'};
+            if ~isstruct(value)||~isscalar(value)||~isequal(sort(fieldnames(value)),sort(expected))
+                error('mdemat:state:RuntimeWorkspace','Macro-micro accepted workspace fields differ.');
+            end
+            obj.VDisc.setLhsWeight(value.LhsWeight);obj.VDisc.setRhsWeight(value.RhsWeight);
+            obj.Levels=value.Levels;obj.Decomposition=value.Decomposition;
+            obj.Cache=value.Cache;obj.Status=value.Status;
+        end
+        function validateRecordData(obj)
+            if ~isscalar(obj.XDisc) || ~isa(obj.XDisc, 'mdemat.common.fem.Space') || ...
+                    ~isscalar(obj.VDisc) || ~isa(obj.VDisc, 'mdemat.custom.kinetic.WeightedSumSpace')
+                error('mdemat:persistence:InvalidState', ...
+                    'Physical state representation types do not match this owner.');
+            end
+            validateRecordData@mdemat.custom.execution.SpatialState(obj);
+            if ~all(isfield(obj.Dofs, {'U', 'G', 'F'})) || ...
+                    ~all(isfield(obj.Coefs, {'CS', 'CA', 'SU', 'SG'})) || ...
+                    ~all(isfield(obj.History, {'time', 'mass', 'freeEnergy'}))
+                error('mdemat:persistence:InvalidState', 'Required physical state slots are missing.');
+            end
+            levels = obj.Levels;
+            decomposition = obj.Decomposition;
+            if ~isnumeric(levels) || ~isreal(levels) || ...
+                    (~isvector(levels) && ~isempty(levels)) || numel(levels) ~= obj.NVDofs || ...
+                    any(~isfinite(levels) | levels < 0 | levels ~= fix(levels), 'all') || ...
+                    ~isnumeric(decomposition) || ~isreal(decomposition) || ...
+                    (~isvector(decomposition) && ~isempty(decomposition)) || ...
+                    (~isempty(decomposition) && numel(decomposition) ~= obj.NVDofs) || ...
+                    any(~isfinite(decomposition), 'all')
+                error('mdemat:persistence:InvalidState', 'Invalid macro-micro levels/decomposition.');
+            end
+            if ~isempty(obj.Dofs.U) && ...
+                    (~ismatrix(obj.Dofs.U) || size(obj.Dofs.U, 2) ~= obj.NVMacroDofs)
+                error('mdemat:persistence:InvalidState', 'Invalid U coefficient axes.');
+            end
+            if ~isempty(obj.Dofs.G) && ...
+                    (~ismatrix(obj.Dofs.G) || size(obj.Dofs.G, 2) ~= obj.NVMicroDofs)
+                error('mdemat:persistence:InvalidState', 'Invalid G coefficient axes.');
+            end
+        end
+    end
+
+    methods (Access = private)
+        function coefficients = macroCoefficients(obj, moments)
+            %MACROCOEFFICIENTS Recover C from stored U=M*C divided by weight.
+            % Apply the summand weight before the Gram inverse; these two
+            % operators need not commute. Ordinary transpose belongs at the
+            % calling boundary because the expansion is C.'*basis values.
+            if ~isempty(obj.VDisc.LhsWeight)
+                moments = obj.VDisc.LhsWeight.*moments;
+            end
+            coefficients = obj.VDisc.Lhs.solveMoments(moments);
         end
     end
 
@@ -1260,7 +1380,7 @@ classdef MacroMicroState < mdemat.common.fem.KineticState
                 filename {mustBeTextScalar}
                 options.callbacks (1, 1) struct = struct()
             end
-            record = mdemat.tools.io.readRecord(filename);
+            record = mdemat.utils.io.readRecord(filename);
             obj = mdemat.application.radiation.MacroMicroState.fromRecord(record, callbacks=options.callbacks);
         end
 
@@ -1269,26 +1389,29 @@ classdef MacroMicroState < mdemat.common.fem.KineticState
                 record (1, 1) struct
                 options.callbacks (1, 1) struct = struct()
             end
-            record = mdemat.data.variable.validateStateRecord(record, 'macro-micro');
-            record = mdemat.data.variable.bindStateCallbacks(record, options.callbacks);
+            record = mdemat.custom.execution.State.validateRecord(record, 'macro-micro');
+            record = mdemat.custom.execution.State.bindCallbacks(record, options.callbacks);
             if ~isequal(sort(fieldnames(record.parameters)), {'decomposition'; 'levels'})
                 error('mdemat:persistence:InvalidState', 'Macro-micro parameters are incomplete.');
             end
-            [xDisc, vDisc] = mdemat.common.fem.SpatialState.restoreSpaces(record, true);
+            [xDisc, vDisc] = mdemat.custom.execution.SpatialState.restoreSpaces(record, true);
             obj = mdemat.application.radiation.MacroMicroState(xDisc, vDisc);
-            levels = record.parameters.levels;
-            decomposition = record.parameters.decomposition;
-            if ~isnumeric(levels) || ~isreal(levels) || numel(levels) ~= obj.NVDofs || ...
-                    any(~isfinite(levels) | levels < 0 | levels ~= fix(levels), 'all') || ...
-                    ~isnumeric(decomposition) || ~isreal(decomposition) || ...
-                    (~isempty(decomposition) && numel(decomposition) ~= obj.NVDofs) || ...
-                    any(~isfinite(decomposition), 'all')
-                error('mdemat:persistence:InvalidState', 'Invalid macro-micro levels/decomposition.');
-            end
-            obj.Levels = levels;
-            obj.Decomposition = decomposition;
+            obj.Levels = record.parameters.levels;
+            obj.Decomposition = record.parameters.decomposition;
             obj.reset();
             obj.restoreRecordData(record);
+            obj.validateRecordData();
         end
     end
+end
+
+function moments = angularDensityMoments(space)
+% Angular modal factories store a 1/E Gram metric; density uses physical dv.
+element = space;
+weights = element.Projection.Weights(:);
+if strcmp(element.RepresentationType,'modal')
+    envelope = element.Basis.Rhs.eval(element.Projection.Nodes);
+    weights = weights.*envelope(:).^2;
+end
+moments = element.Projection.Values*weights;
 end

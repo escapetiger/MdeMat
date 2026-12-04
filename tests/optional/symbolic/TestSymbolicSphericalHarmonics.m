@@ -8,12 +8,12 @@ classdef TestSymbolicSphericalHarmonics < matlab.unittest.TestCase
             for normalized = [false, true]
                 symbolic = mdemat.common.symbolic.SphericalHarmonicBasis(variables, 2, ...
                     isNormalized=normalized);
-                symbolic.compile();
+                compiled=mdemat.common.symbolic.compileFunction(symbolic);
                 values = zeros(9, size(points, 2));
                 for i = 1:9
-                    values(i, :) = symbolic.Handles{i, 1}(points(1, :), points(2, :));
+                    values(i, :) = compiled.Handles{i, 1}(points(1, :), points(2, :));
                 end
-                direct = mdemat.common.spectral.SphericalHarmonicBasis(2, ...
+                direct = mdemat.data.function.SphericalHarmonicBasis(2, ...
                     isNormalized=normalized);
                 testCase.verifyEqual(values, direct.eval(points), 'AbsTol', 2e-12);
                 if normalized

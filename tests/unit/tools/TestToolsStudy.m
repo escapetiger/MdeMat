@@ -3,7 +3,7 @@ classdef TestToolsStudy < matlab.unittest.TestCase
         function boundedStudyValidatesEveryCaseAndRestoresCallerState(testCase)
             root = fileparts(fileparts(fileparts(fileparts(mfilename('fullpath')))));
             originalPath = path;
-            pathGuard = onCleanup(@() path(originalPath)); %#ok<NASGU>
+            pathGuard = onCleanup(@() path(originalPath));
             addpath(fullfile(root,'benchmarks'));
             originalDirectory = pwd;
             originalRng = rng;

@@ -8,14 +8,14 @@ classdef TestObservationExecution < matlab.unittest.TestCase
             panel = struct('Mode','1d','Field','U','ComponentId',1, ...
                 'DatasetIds',"NUMERIC",'RenderFn',@capture);
             layout = struct('Name','profile','Size',[1,1],'Panels',panel);
-            session = mdemat.tools.visual.Visualizer(layout,visible="off");
+            session = mdemat.utils.visual.Visualizer(layout,visible="off");
             testCase.addTeardown(@() session.finalize(force=true));
             scheme = ObservationSchemeProbe();
             scheme.setObserver('visualizer',session);
             scheme.setObservation('plot',struct('PointsPerDimension',2, ...
                 'Components',struct('U',1),'DatasetTypes',struct('NUMERIC','numeric'), ...
                 'Times',0.2,'Modes',{{'1d'}},'Title','paired samples'));
-            scheme.run(mdemat.common.fem.SpatialState(makeSpace()));
+            scheme.run(mdemat.custom.execution.SpatialState(makeSpace()));
             testCase.verifyEqual(scheme.AcceptedTimes,[0.1,0.3],'AbsTol',4*eps);
             testCase.verifySize(captured,[1,4]);
             testCase.verifyEqual(captured,0.2*ones(1,4),'AbsTol',2e-14);
@@ -24,19 +24,21 @@ classdef TestObservationExecution < matlab.unittest.TestCase
             function handles = capture(targetAxes,group)
                 view = group.NUMERIC.Data.U;
                 captured(end+1,:) = view.Values;
-                handles = plot(targetAxes,view.Axes{1},view.Values);
+                % Execution supplies closed-cell coordinates with independent
+                % interface traces rather than one global tensor axis.
+                handles = plot(targetAxes,view.Coordinates(1,:),view.Values);
             end
         end
 
         function physicalXAndVFieldsCannotOverwriteTheirOwnGeometry(testCase)
             space = makeSpace();
-            plan = mdemat.common.fem.plotSamplingPlan(space,2);
+            plan = mdemat.common.fem.interiorSamplingPlan(space,2);
             originalCoordinates = plan.Coordinates;
             dofs = struct('x',space.fit(@(x) 10+x),'v',space.fit(@(x) 100+2*x));
-            fields = mdemat.common.fem.plotFieldSamples(space,dofs,struct('x',1,'v',1),plan);
+            fields = mdemat.common.fem.sampleFields(space,dofs,struct('x',1,'v',1),plan);
             datasets = struct('NUMERIC',struct('Type','numeric','Data',fields));
-            x = mdemat.tools.visual.selectComponent(datasets,'x',1);
-            v = mdemat.tools.visual.selectComponent(datasets,'v',1);
+            x = mdemat.utils.visual.selectComponent(datasets,'x',1);
+            v = mdemat.utils.visual.selectComponent(datasets,'v',1);
             coordinates = plan.Axes{1};
             testCase.verifyEqual(x.NUMERIC.Data.x.Axes,plan.Axes);
             testCase.verifyEqual(v.NUMERIC.Data.v.Axes,plan.Axes);
@@ -47,10 +49,10 @@ classdef TestObservationExecution < matlab.unittest.TestCase
 
         function failedIntegrationCancelsOnlyItsActiveTimingInterval(testCase)
             scheme = ObservationSchemeProbe();
-            timer = mdemat.tools.analyze.Timer(verbose=false);
+            timer = mdemat.utils.analyze.Timer(verbose=false);
             scheme.setObserver('timer',timer);
             scheme.FailStep = true;
-            state = mdemat.common.fem.SpatialState(makeSpace());
+            state = mdemat.custom.execution.SpatialState(makeSpace());
             testCase.verifyError(@() scheme.run(state),'mdemat:test:ObservationStepFailure');
             snapshot = timer.snapshot();
             testCase.verifyFalse(snapshot.IsActive);
@@ -71,20 +73,20 @@ classdef TestObservationExecution < matlab.unittest.TestCase
             config.ckptTimeStamps = [0.11,0.14];
             config.ckptDir = fixture.Folder;
             config.ckptPrefix = 'model';
-            scheme = mdemat.solver.hyperbolic.UwdgScheme(config=config);
-            state = scheme.run(mdemat.common.fem.SpatialState(makeSpace()));
+            scheme = mdemat.application.hyperbolic.UwdgScheme(config=config);
+            state = scheme.run(mdemat.custom.execution.SpatialState(makeSpace()));
             files = dir(fullfile(fixture.Folder,'model_state_step*.mat'));
             testCase.verifyNumElements(files,2);
             testCase.verifyNumElements(unique({files.name}),2);
             times = zeros(1,numel(files));
             steps = zeros(size(times));
             for index = 1:numel(files)
-                record = mdemat.internal.execution.readCheckpoint(fullfile(files(index).folder,files(index).name));
-                times(index) = record.integrator.timeline.Now;
+                record = mdemat.custom.execution.readCheckpoint(fullfile(files(index).folder,files(index).name));
+                times(index) = record.integrator.time.Now;
                 match = regexp(files(index).name,'step(\d+)\.mat$','tokens','once');
                 steps(index) = str2double(match{1});
-                testCase.verifyEqual(steps(index),record.integrator.timeline.Count-1);
-                restored = mdemat.common.fem.SpatialState.fromRecord(record.state);
+                testCase.verifyEqual(steps(index),record.integrator.time.Count-1);
+                restored = mdemat.custom.execution.SpatialState.fromRecord(record.state);
                 testCase.verifyEqual(restored.Dofs.U,state.Dofs.U,'AbsTol',2e-13);
             end
             testCase.verifyEqual(sort(times),[0.11,0.14],'AbsTol',4*eps);
@@ -93,15 +95,15 @@ classdef TestObservationExecution < matlab.unittest.TestCase
 
         function oldV1CheckpointIgnoresChangedObservationButRejectsChangedModel(testCase)
             fixture = testCase.applyFixture(matlab.unittest.fixtures.TemporaryFolderFixture);
-            file = fullfile(fixture.Folder,'old-v1.json');
+            file = fullfile(fixture.Folder,'schema-one.json');
             config = modelConfig();
-            source = mdemat.solver.hyperbolic.UwdgScheme(config=config);
-            state = source.initialize(mdemat.common.fem.SpatialState(makeSpace()));
+            source = mdemat.application.hyperbolic.UwdgScheme(config=config);
+            state = source.initialize(mdemat.custom.execution.SpatialState(makeSpace()));
             state = source.preStep(state);
             state = source.step(state);
             state = source.postStep(state);
             source.saveCheckpoint(file,state);
-            record = mdemat.tools.io.readRecord(file);
+            record = mdemat.utils.io.readRecord(file);
             record.schemaVersion = 1;
             description = record.configuration;
             description = rmfield(description,'schemaVersion');
@@ -116,19 +118,19 @@ classdef TestObservationExecution < matlab.unittest.TestCase
             description.values.errorTypes = {'L1','L2','max'};
             description.values.titlePrefix = 'old observation';
             record.configuration = description;
-            mdemat.tools.io.writeRecord(file,record,overwrite=true);
+            mdemat.utils.io.writeRecord(file,record,overwrite=true);
             changed = config;
             changed.components = struct('U',[]);
             changed.exact = @(x,varargin) ones(1,size(x,2));
             changed.errorTypes = {'LInf'};
-            resumed = mdemat.solver.hyperbolic.UwdgScheme(config=changed);
+            resumed = mdemat.application.hyperbolic.UwdgScheme(config=changed);
             resumed.setObservation('plot',struct('Title','new observation'));
-            restored = resumed.loadCkptState(file,mdemat.common.fem.SpatialState(makeSpace()));
+            restored = resumed.loadCkptState(file,mdemat.custom.execution.SpatialState(makeSpace()));
             testCase.verifyEqual(restored.Dofs,state.Dofs);
-            testCase.verifyEqual(resumed.TDisc.Timeline.Now,source.TDisc.Timeline.Now);
+            testCase.verifyEqual(resumed.TDisc.Time.Now,source.TDisc.Time.Now);
             testCase.verifyEqual(resumed.TDisc.U0,source.TDisc.U0);
             changed.advection = 1;
-            differentModel = mdemat.solver.hyperbolic.UwdgScheme(config=changed);
+            differentModel = mdemat.application.hyperbolic.UwdgScheme(config=changed);
             workspace = differentModel.TDisc;
             testCase.verifyError(@() differentModel.loadCkptState(file,restored), ...
                 'mdemat:persistence:InvalidCheckpoint');
@@ -138,8 +140,8 @@ classdef TestObservationExecution < matlab.unittest.TestCase
 end
 
 function space = makeSpace()
-space = mdemat.common.fem.FiniteElementSpace(mdemat.data.mesh.UniformGrid([0,1],2), ...
-    mdemat.common.fem.BH1OrthotopeElement.nodal(1,2));
+space = mdemat.common.fem.Space(mdemat.data.mesh.Grid.uniform([0,1],2), ...
+    mdemat.common.fem.orthotopeExpansion(1, 1, representation="nodal"));
 end
 
 function config = modelConfig()

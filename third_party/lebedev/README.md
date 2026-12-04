@@ -15,9 +15,11 @@ linked by that page and its corresponding GPL version 3 text are reproduced as
 Compared with that upstream copy, v4 changes headings/parameter comments.
 `xyz_to_tp.m` also changes two scalar multiplication operators to elementwise
 operators; this existing change is recorded, not presented as upstream code.
-Runtime files under `mdemat.internal.lebedev` additionally qualify internal
-function calls with that package name. Full editable MATLAB runtime source,
+Runtime tables and helper functions now reside in `common.integrate/private`
+and call their local helpers directly. They are used through the public
+`mdemat.common.integrate.LebedevRule`, rather than a public table namespace.
+Full editable MATLAB runtime source,
 original attribution, these notices and both license texts are distributed.
 
 The retained original copy is provenance material and is never added to the
-MATLAB path. The runtime package is the implementation used by LebedevRule.
+MATLAB path. The private runtime copy is the implementation used by LebedevRule.

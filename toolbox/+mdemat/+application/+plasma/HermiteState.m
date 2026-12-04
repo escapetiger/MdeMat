@@ -1,11 +1,8 @@
-classdef HermiteState < mdemat.common.fem.KineticState
+classdef HermiteState < mdemat.custom.execution.KineticState
     % HERMITESTATE
 
-    properties
-        VBBox % Velocity bounding box
-    end
-
     properties (Dependent)
+        VBBox % Derived velocity domain; never stored independently
         NXDofs % Number of spatial degrees of freedom
         NVDofs % Number of velocity degrees of freedom
     end
@@ -19,11 +16,11 @@ classdef HermiteState < mdemat.common.fem.KineticState
             %   velocity discretization @a vDisc.
 
             arguments
-                xDisc mdemat.common.fem.FiniteElementSpace
-                vDisc mdemat.common.fem.SpectralSpace
+                xDisc (1, 1) mdemat.common.fem.Space
+                vDisc (1, 1) mdemat.common.spm.SpectralSpace
             end
 
-            obj@mdemat.common.fem.KineticState(xDisc, vDisc);
+            obj@mdemat.custom.execution.KineticState(xDisc, vDisc);
             obj.setDof('D', []); % Hermite coefficients
             obj.setDof('P', []); % Potential
             obj.setDof('E', []); % Electric field
@@ -43,7 +40,7 @@ classdef HermiteState < mdemat.common.fem.KineticState
         function bbox = get.VBBox(obj)
             % GET.VBBox Returns the velocity bounding box.
 
-            bbox = obj.VDisc.Element.Geometry.BBox;
+            bbox = obj.VDisc.Domain.BBox;
         end
 
         function n = get.NXDofs(obj)
@@ -55,7 +52,7 @@ classdef HermiteState < mdemat.common.fem.KineticState
         function n = get.NVDofs(obj)
             % GET.NVDofs Returns the number of velocity degrees of freedom.
 
-            n = obj.VDisc.Element.NDofs;
+            n = obj.VDisc.NDofs;
         end
 
         function newObj = refine(obj, nLevels)
@@ -73,12 +70,12 @@ classdef HermiteState < mdemat.common.fem.KineticState
             end
 
             newXDisc = obj.XDisc.refine(nLevels);
-            oldVElement = obj.VDisc.Element;
+            oldVElement = obj.VDisc;
             newNVDofs = oldVElement.NDofs * 2;
-            newT0 = oldVElement.Approximator.Basis.Rhs.Temperature;
-            newVElement = mdemat.common.fem.L2OrthotopeElement.hermite(1, newNVDofs, T = newT0);
-            newVDisc = mdemat.common.fem.SpectralSpace(newVElement);
-            newObj = mdemat.application.plasma.HermiteState(newXDisc, newVDisc);
+            newT0 = oldVElement.Basis.Rhs.Temperature;
+            newVElement = mdemat.common.spm.hermiteSpace(1, newNVDofs, temperature= newT0);
+            newVDisc = newVElement;
+            newObj=obj.copy();newObj.XDisc=newXDisc;newObj.VDisc=newVDisc;newObj.clearNumericValues();
         end
 
         function F = distribution(obj, xRef, v)
@@ -105,12 +102,23 @@ classdef HermiteState < mdemat.common.fem.KineticState
                 t (1, 1) {mustBeNumeric, mustBeReal, mustBeFinite}
             end
             space = obj.XDisc;
-            reference = space.Element.Volume.Nodes;
-            determinants = abs(space.Mesh.computeElementJacobianDeterminants());
-            if isscalar(determinants)
-                determinants = repmat(determinants, space.NMeshElements, 1);
+            if isempty(space.Element.Recipe)
+                % Preserve the established expansion quadrature contract.
+                volume = space.Element.Volume;
+                reference = volume.Nodes;
+                determinants = abs(space.Mesh.computeElementJacobianDeterminants());
+                if isscalar(determinants)
+                    determinants = repmat(determinants,space.NMeshElements,1);
+                end
+                weights = kron(determinants(:),volume.Weights(:));
+            else
+                % Native interval elements own a recipe, not an Integrator.
+                % The AP field energy has degree at most 4*p; Hermite
+                % energies have degree at most 2*p in each affine cell.
+                plan = mdemat.common.fem.samplingPlan(space,1*space.Element.Degree+1);
+                reference = plan.Nodes;
+                weights = plan.Weights(:);
             end
-            weights = kron(determinants(:), space.Element.Volume.Weights(:));
             values = space.eval(reference, obj.Dofs.D);
             firstMoment = zeros(size(values, 1), 1);
             secondMode = firstMoment;
@@ -121,22 +129,27 @@ classdef HermiteState < mdemat.common.fem.KineticState
                 secondMode = values(:, 3);
             end
             temperature = obj.Coefs.T0;
-            field = space.eval(reference, obj.Dofs.E);
+            % A sparse Poisson solve may return an all-zero sparse field.
+            % Scalar FE samples are dense; convert only this coefficient
+            % vector, while retaining sparse operators and accepted storage.
+            field = space.eval(reference, full(obj.Dofs.E));
             kinetic = temperature/2*(weights.'*(values(:, 1)+sqrt(2)*secondMode));
             potential = weights.'*abs(field).^2/2;
             distance = values;
             distance(:, 1) = distance(:, 1)-1;
             squaredDistance = weights.'*abs(distance).^2;
 
-            obj.History.time(end+1) = t;
-            obj.History.mass(end+1) = weights.'*values(:, 1);
-            obj.History.momentum(end+1) = sqrt(temperature)*(weights.'*firstMoment);
-            obj.History.kineticEnergy(end+1) = kinetic;
-            obj.History.potentialEnergy(end+1) = potential;
-            obj.History.totalEnergy(end+1) = kinetic+potential;
-            obj.History.L2Entropy(end+1) = sqrt(sum(squaredDistance(2:end)));
-            obj.History.L2RhoDistance(end+1) = sqrt(squaredDistance(1));
-            obj.History.L2FDistance(end+1) = sqrt(sum(squaredDistance));
+            history = obj.History;
+            history.time(end+1) = t;
+            history.mass(end+1) = weights.'*values(:, 1);
+            history.momentum(end+1) = sqrt(temperature)*(weights.'*firstMoment);
+            history.kineticEnergy(end+1) = kinetic;
+            history.potentialEnergy(end+1) = potential;
+            history.totalEnergy(end+1) = kinetic+potential;
+            history.L2Entropy(end+1) = sqrt(sum(squaredDistance(2:end)));
+            history.L2RhoDistance(end+1) = sqrt(squaredDistance(1));
+            history.L2FDistance(end+1) = sqrt(sum(squaredDistance));
+            obj.History = history;
         end
     end
 
@@ -147,9 +160,43 @@ classdef HermiteState < mdemat.common.fem.KineticState
                 obj mdemat.application.plasma.HermiteState
                 options.omitCallbacks (1, 1) logical = false
             end
-            record = snapshot@mdemat.common.fem.KineticState(obj, ...
+            record = snapshot@mdemat.custom.execution.KineticState(obj, ...
                 omitCallbacks=options.omitCallbacks);
             record.kind = 'hermite';
+        end
+    end
+
+    methods (Access = protected)
+        function validateRecordData(obj)
+            if ~isscalar(obj.XDisc) || ~isa(obj.XDisc, 'mdemat.common.fem.Space') || ...
+                    ~isscalar(obj.VDisc) || ~isa(obj.VDisc, 'mdemat.common.spm.SpectralSpace')
+                error('mdemat:persistence:InvalidState', ...
+                    'Physical state representation types do not match this owner.');
+            end
+            validateRecordData@mdemat.custom.execution.SpatialState(obj);
+            if ~all(isfield(obj.Dofs, {'D', 'P', 'E'})) || ...
+                    ~all(isfield(obj.Coefs, {'T0', 'rhoi'})) || ...
+                    ~all(isfield(obj.History, {'time', 'mass', 'momentum', 'kineticEnergy', ...
+                    'potentialEnergy', 'totalEnergy', 'L2Entropy', 'L2FDistance', 'L2RhoDistance'}))
+                error('mdemat:persistence:InvalidState', 'Required physical state slots are missing.');
+            end
+            if ~isempty(obj.Dofs.D) && ...
+                    (~ismatrix(obj.Dofs.D) || size(obj.Dofs.D, 2) ~= obj.NVDofs)
+                error('mdemat:persistence:InvalidState', 'Invalid D coefficient axes.');
+            end
+            if ~isempty(obj.Dofs.P) && ...
+                    (~ismatrix(obj.Dofs.P) || size(obj.Dofs.P, 2) ~= 1)
+                error('mdemat:persistence:InvalidState', 'Invalid P coefficient axes.');
+            end
+            if ~isempty(obj.Dofs.E) && ...
+                    (~ismatrix(obj.Dofs.E) || size(obj.Dofs.E, 2) ~= obj.nXDims)
+                error('mdemat:persistence:InvalidState', 'Invalid E coefficient axes.');
+            end
+            if ~isempty(obj.Coefs.T0) && (~isnumeric(obj.Coefs.T0) || ...
+                    ~isreal(obj.Coefs.T0) || ~isscalar(obj.Coefs.T0) || ...
+                    ~isfinite(obj.Coefs.T0) || obj.Coefs.T0 <= 0)
+                error('mdemat:persistence:InvalidState', 'Temperature must be a positive finite scalar.');
+            end
         end
     end
 
@@ -160,7 +207,7 @@ classdef HermiteState < mdemat.common.fem.KineticState
                 filename {mustBeTextScalar}
                 options.callbacks (1, 1) struct = struct()
             end
-            record = mdemat.tools.io.readRecord(filename);
+            record = mdemat.utils.io.readRecord(filename);
             obj = mdemat.application.plasma.HermiteState.fromRecord(record, callbacks=options.callbacks);
         end
 
@@ -169,14 +216,15 @@ classdef HermiteState < mdemat.common.fem.KineticState
                 record (1, 1) struct
                 options.callbacks (1, 1) struct = struct()
             end
-            record = mdemat.data.variable.validateStateRecord(record, 'hermite');
-            record = mdemat.data.variable.bindStateCallbacks(record, options.callbacks);
+            record = mdemat.custom.execution.State.validateRecord(record, 'hermite');
+            record = mdemat.custom.execution.State.bindCallbacks(record, options.callbacks);
             if ~isempty(fieldnames(record.parameters))
                 error('mdemat:persistence:InvalidState', 'Unexpected state parameters.');
             end
-            [xDisc, vDisc] = mdemat.common.fem.SpatialState.restoreSpaces(record, true);
+            [xDisc, vDisc] = mdemat.custom.execution.SpatialState.restoreSpaces(record, true);
             obj = mdemat.application.plasma.HermiteState(xDisc, vDisc);
             obj.restoreRecordData(record);
+            obj.validateRecordData();
         end
     end
 end

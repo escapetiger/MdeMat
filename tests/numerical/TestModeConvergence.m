@@ -3,21 +3,21 @@ classdef TestModeConvergence < matlab.unittest.TestCase
     methods (Test)
         function textAndComplexSelectionsCannotBecomeNumericIndices(testCase)
             space = makeSpace(1);
-            state = mdemat.common.fem.SpatialState(space);
+            state = mdemat.custom.execution.SpatialState(space);
             state.Dofs.U = zeros(space.NGlobalDofs,130);
-            scheme = mdemat.solver.elliptic.PdgScheme();
+            scheme = mdemat.application.elliptic.PdgScheme();
             for selected = {'ab',"all"+["",""],[1+1i,2],[1,2;3,4]}
                 scheme.setObservation('analysis',struct('PointsPerDimension',3, ...
                     'Components',struct('U',selected{1})));
-                testCase.verifyError(@() mdemat.internal.execution.assessState( ...
+                testCase.verifyError(@() mdemat.custom.execution.assessState( ...
                     scheme,state,[],[]),'mdemat:execution:assessState:Components');
             end
         end
 
         function nestedAllModesFollowAnIndependentQuadraticErrorLaw(testCase)
             spatial = makeSpace(1);
-            velocity = mdemat.common.fem.SpectralSpace( ...
-                mdemat.common.fem.L2OrthotopeElement.hermite(1,2,T=1));
+            velocity =  ...
+                mdemat.common.spm.hermiteSpace(1,2,temperature=1);
             coarse = mdemat.application.plasma.HermiteState(spatial,velocity);
             coarse.Dofs.D = zeros(spatial.NGlobalDofs,2);
             coarse.Dofs.D(:,1) = spatial.fit(1);
@@ -31,7 +31,7 @@ classdef TestModeConvergence < matlab.unittest.TestCase
                 h = fine.XDisc.Mesh.computeMeasure();
                 fine.Dofs.D = zeros(fine.NXDofs,fine.NVDofs);
                 fine.Dofs.D(:,1) = fine.XDisc.fit(h^2);
-                observation = mdemat.internal.execution.assessState(scheme,fine,coarse,[]);
+                observation = mdemat.custom.execution.assessState(scheme,fine,coarse,[]);
                 testCase.verifyNumElements(observation,1);
                 testCase.verifyEqual(observation.ComponentIds,'all');
                 testCase.verifyEqual(observation.ResolvedComponentIds,1:fine.NVDofs);
@@ -43,10 +43,10 @@ classdef TestModeConvergence < matlab.unittest.TestCase
                 end
                 coarse = fine;
             end
-            summary = mdemat.tools.analyze.summarizeConvergence(observations);
+            summary = mdemat.utils.analyze.summarizeConvergence(observations);
             testCase.verifyNumElements(summary,1);
             testCase.verifyEqual(summary.LocalRates,[2;2],'AbsTol',2e-12);
-            tables = mdemat.internal.execution.convergenceTables(summary);
+            tables = mdemat.utils.analyze.convergenceTables(summary);
             testCase.verifyEqual(tables.D_all_sequence.NComponents,[4;8;16]);
             testCase.verifyEqual(tables.D_all_sequence.L2_Error,3*[.5;.25;.125].^2,'AbsTol',1e-13);
             testCase.verifyEqual(tables.D_all_sequence.Properties.UserData.Identity.ComponentIds,'all');
@@ -54,8 +54,8 @@ classdef TestModeConvergence < matlab.unittest.TestCase
 
         function realApStudyRetainsBothObservedLevelsAndModeCounts(testCase)
             space = makeSpace(2);
-            velocity = mdemat.common.fem.SpectralSpace( ...
-                mdemat.common.fem.L2OrthotopeElement.hermite(1,3,T=1));
+            velocity =  ...
+                mdemat.common.spm.hermiteSpace(1,3,temperature=1);
             config = struct('nh',3,'dt',0.001,'cfl',[],'tFinal',0.002);
             scheme = mdemat.application.plasma.ApDghsScheme(config=config);
             scheme.setObservation('analysis',struct('PointsPerDimension',3,'NLevels',2, ...
@@ -74,8 +74,8 @@ classdef TestModeConvergence < matlab.unittest.TestCase
             a = observation('U1',23,'none',1);
             b = observation('U',123,'none',2);
             c = observation('large',ids,'sequence',3);
-            summaries = mdemat.tools.analyze.summarizeConvergence([a,b,c]);
-            tables = mdemat.internal.execution.convergenceTables(summaries);
+            summaries = mdemat.utils.analyze.summarizeConvergence([a,b,c]);
+            tables = mdemat.utils.analyze.convergenceTables(summaries);
             names = fieldnames(tables);
             testCase.verifyNumElements(names,3);
             testCase.verifyTrue(all(cellfun(@isvarname,names)));
@@ -95,8 +95,8 @@ classdef TestModeConvergence < matlab.unittest.TestCase
 end
 
 function space = makeSpace(cells)
-space = mdemat.common.fem.FiniteElementSpace(mdemat.data.mesh.UniformGrid([0,1],cells), ...
-    mdemat.common.fem.BH1OrthotopeElement.nodal(1,2));
+space = mdemat.common.fem.Space(mdemat.data.mesh.Grid.uniform([0,1],cells), ...
+    mdemat.common.fem.orthotopeExpansion(1, 1, representation="nodal"));
 end
 
 function record = observation(field,ids,componentNorm,errorValue)

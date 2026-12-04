@@ -29,13 +29,17 @@ classdef HermiteBasis < mdemat.common.symbolic.OrthogonalPolynomialBasis
 
             arguments
                 variables {mustBeA(variables, 'sym')}
-                maxDegree {mustBeNonnegative, mustBeInteger}
-                options.isNormalized {mustBeNumericOrLogical} = false
-                options.isMonic {mustBeNumericOrLogical} = false
+                maxDegree (1, 1) double {mustBeFinite, mustBeNonnegative, mustBeInteger}
+                options.isNormalized (1, 1) logical = false
+                options.isMonic (1, 1) logical = false
+                options.maxModes (1, 1) double {mustBeFinite, mustBePositive, mustBeInteger} = 513
             end
 
             obj = obj@mdemat.common.symbolic.OrthogonalPolynomialBasis( ...
                 variables, maxDegree, options);
+            if strcmp(class(obj),'mdemat.common.symbolic.HermiteBasis')
+                obj.computeExpressions();
+            end
         end
     end
 
@@ -51,7 +55,7 @@ classdef HermiteBasis < mdemat.common.symbolic.OrthogonalPolynomialBasis
         function normalizer = computeNormalizer(~, n)
             % COMPUTENORMALIZER Compute Hermite normalizer.
 
-            normalizer = 1 / sqrt(factorial(n));
+            normalizer = 1/sqrt(factorial(sym(n)));
         end
 
         function x = transform(~, x)

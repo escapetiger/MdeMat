@@ -6,15 +6,15 @@ classdef TestSplitCallbacks < matlab.unittest.TestCase
             initial = [1; 2];
             stepSize = 0.2;
             for symmetric = [false, true]
-                factors = {mdemat.common.ode.BeIntegrator(1), mdemat.common.ode.FeIntegrator(1)};
+                factors = {mdemat.common.dae.structured.BeIntegrator(1), mdemat.common.dae.structured.FeIntegrator(1)};
                 if symmetric
-                    composition = mdemat.common.ode.StrangIntegrator(factors=factors);
+                    composition = mdemat.common.splitting.StrangIntegrator(factors=factors);
                     half = eye(2)-stepSize*left/2;
                     expected = half\((eye(2)+stepSize*right)*(half\initial));
                     expectedIndices = [1, 2, 1];
                     expectedSteps = [stepSize/2, stepSize, stepSize/2];
                 else
-                    composition = mdemat.common.ode.LieTrotterIntegrator(factors=factors);
+                    composition = mdemat.common.splitting.LieTrotterIntegrator(factors=factors);
                     expected = (eye(2)+stepSize*right)*((eye(2)-stepSize*left)\initial);
                     expectedIndices = [1, 2];
                     expectedSteps = [stepSize, stepSize];

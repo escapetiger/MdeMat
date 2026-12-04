@@ -1,6 +1,6 @@
 # Independent infinite-medium transport reference
 
-The developer reference `benchmarks/ganapol/ganapolReference.m` is independent
+The developer reference `third_party/ganapol/ganapolReference.m` is independent
 of DG assembly and is excluded from the installed toolbox. Optical length and
 total cross section are scaled to one. The plane equation is
 
@@ -21,9 +21,9 @@ $$
 
 The nested `fourier` function implements these terms directly. Isotropic plane
 source uses $Q_m=\tfrac12\int P_m/(1+ik\mu)$; a beam at $\mu_0\ne0$ uses
-$Q_m=P_m(\mu_0)/(1+ik\mu_0)$. The original drivers retain their phase/scattering
+$Q_m=P_m(\mu_0)/(1+ik\mu_0)$. The third-party reference drivers provide their phase/scattering
 sweeps, including the separate coefficient sweep that does not impose the
-normalized physical phase constraint of this new reference interface.
+normalized physical phase constraint of this reference interface.
 
 `utils/cifft` computes $\pi^{-1}\Re\int_0^\infty\widehat g(k)e^{ikx}dk$ by
 oscillatory segments/Euler-Knopp acceleration. At $x=0$, it integrates the whole
@@ -47,3 +47,25 @@ $\phi_1(x)=E_1(|x|)/2$ and $\phi_3(r)=e^{-r}/(4\pi r^2)$.
 different angular substitution, Fourier identities and refinement. A completed
 reference call reports `UNVERIFIED` assessment until an experiment actually
 compares/assesses it; finite truncation does not certify its own accuracy.
+
+
+## Callable reference studies
+
+The eight callable studies are `ganapolFourierStudy`,
+`ganapolPlaneIsotropicStudy`, `ganapolPlaneBeamScatteringStudy`,
+`ganapolPlaneBeamInteractionStudy`, `ganapolPlaneBeamDirectionStudy`,
+`ganapolPlaneStepStudy`, `ganapolSphereIsotropicStudy`, and
+`ganapolCylinderIsotropicStudy`. Their shared example record contains
+`Tables.Validation` (Fourier study) or `Tables.Flux` and `Details.Reference`
+(transport). The default creates neither figures nor files; nonempty
+`outputDirectory` enables export and `plot=true` enables owned figures.
+For the seven transport studies, their local `maxPoints` sampling control
+explicitly bounds observation points without silently changing physical scan
+vectors, transform cutoffs or quadrature orders. These checkout-only
+third-party drivers retain their independent control protocol; consult each
+driver's help rather than supplying the application's `configFile` API.
+The fixed Fourier-validation study has no configurable parameter scan.
+`smoke=true` is a separate nonwriting verification preset. `result.MeshType` is
+notApplicable: observation points are reference evaluation coordinates, not an
+unstructured spatial PDE discretization. `ganapolReference` remains a direct
+mathematical reference API rather than another duplicated example.

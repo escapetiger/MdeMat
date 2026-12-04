@@ -19,7 +19,7 @@ fprintf('Generating spherical harmonic basis up to degree %d...\n', ...
 
 basis = mdemat.common.symbolic.SphericalHarmonicBasis(variables, maxDegree, ...
     isNormalized=isNormalized);
-basis.compile(maxDerivOrder);
+compiled=mdemat.common.symbolic.compileFunction(basis,maxDerivOrder);
 
 %% Display Results
 fprintf('Generated %d basis functions:\n', basis.NCodims);
@@ -38,6 +38,6 @@ fprintf('\n');
 
 %% Save Results (if specified)
 if ~isempty(fileName)
-    basis.save(fileName);
-    fprintf('Basis saved to: %s\n', [fileName, basis.MetaExt]);
+    mdemat.common.symbolic.saveFunction(basis,fileName,compiled=compiled,overwrite=true,createDirectory=true);
+    fprintf('Basis saved to: %s\n', [fileName, '.mat']);
 end

@@ -1,4 +1,4 @@
-classdef RadiationScheme < mdemat.internal.execution.MolScheme
+classdef RadiationScheme < mdemat.custom.execution.MolScheme
     % RADIATIONSCHEME Base class for all schemes solving radiation
     % transport equations.
     %
@@ -7,16 +7,44 @@ classdef RadiationScheme < mdemat.internal.execution.MolScheme
     %   parse logic of configuration struct.
     %
     % See also:
-    %   mdemat.internal.execution.MolScheme
+    %   mdemat.custom.execution.MolScheme
+
+    methods
+        function obj = RadiationScheme(varargin)
+            obj@mdemat.custom.execution.MolScheme(varargin{:});
+            obj.completeConstruction('mdemat.application.radiation.RadiationScheme');
+        end
+
+        function assertComponentIdentity(obj,fine,coarse,field)
+            switch field
+                case 'U'
+                    mdemat.custom.kinetic.assertCompatibleModes(fine.VDisc.Lhs,coarse.VDisc.Lhs);
+                case 'G'
+                    mdemat.custom.kinetic.assertCompatibleModes(fine.VDisc.Rhs,coarse.VDisc.Rhs);
+                case 'F'
+                    if ~isequaln(fine.VRhsNodes,coarse.VRhsNodes)
+                        error('mdemat:execution:assessState:ComponentBasis', ...
+                            'Kinetic sample fields require common physical velocity nodes.');
+                    end
+                otherwise
+                    assertComponentIdentity@mdemat.custom.execution.MolScheme(obj,fine,coarse,field);
+            end
+        end
+    end
 
     methods (Access = protected)
+        function keys=nonModelConfigurationKeys(obj)
+            keys=[nonModelConfigurationKeys@mdemat.custom.execution.MolScheme(obj),{'eId','errorTypes','exact','components'}];
+        end
+
         function obj = setup(obj)
+            obj.DefaultExactField="F";
             % SETUP Setup default configuration options for radiation
             % schemes.
 
             %< Call parent setup
-            obj = setup@mdemat.internal.execution.MolScheme(obj);
-            mdemat.internal.execution.defineStudyInputs(obj,'radiation');
+            obj = setup@mdemat.custom.execution.MolScheme(obj);
+            mdemat.custom.execution.defineStudyInputs(obj,'radiation');
 
             %< Initial and boundary conditions
             obj.addConfig('ic', default=[], ...
@@ -33,7 +61,7 @@ classdef RadiationScheme < mdemat.internal.execution.MolScheme
 
             %< Scaling parameter
             obj.addConfig('epsilon', default=1, ...
-                validator=@(x) isnumeric(x) && isscalar(x) && x > 0);
+                validator=@(x) isnumeric(x) && isreal(x) && isscalar(x) && isfinite(x) && x > 0);
 
             %< Physical coefficients
             obj.addConfig('scattering', default=[], ...
@@ -63,7 +91,7 @@ classdef RadiationScheme < mdemat.internal.execution.MolScheme
             % dependencies.
 
             %< Call parent configure
-            obj = configure@mdemat.internal.execution.MolScheme(obj);
+            obj = configure@mdemat.custom.execution.MolScheme(obj);
 
             %< Determine boundary condition type
             if isempty(obj.Config.bc)

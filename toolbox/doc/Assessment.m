@@ -3,14 +3,14 @@ function Assessment
 %   plan = mdemat.common.fem.samplingPlan(space,[4,4]); % points on each axis
 %   values = mdemat.common.fem.sampleField(space,coefficients,plan);
 %   reference = exact(plan.Coordinates);
-%   error = mdemat.tools.analyze.weightedError(values,reference,plan.Weights);
+%   error = mdemat.utils.analyze.weightedError(values,reference,plan.Weights);
 %
 %   Values/reference are components-by-points; weights include abs(det J).
 %   ComponentL1/ComponentL2/ComponentLInf retain each spatial component norm.
 %   L1 sums component L1 norms; L2 combines component L2 norms in Euclidean
-%   norm; LInf takes the maximum component supremum. Legacy sequence instead
-%   applies Euclidean norm after every spatial norm, including L1 and LInf.
-%   Thus use norm(error.ComponentL1,2) to request that particular mixed norm.
+%   norm; LInf takes the maximum component supremum. Mixed norms may apply a
+%   Euclidean norm to the component values: use norm(error.ComponentL1,2)
+%   to request the corresponding mixed L1 norm.
 %
 %   nestedSamplingPlan(fine,coarse,np) supplies common physical points, weights
 %   and FineDofIndices for integer subdivisions. A difference between two levels
@@ -30,8 +30,8 @@ function Assessment
 %   Fixed numeric selections keep their order as part of the curve identity.
 %   convergenceRates uses stable log ratios, retaining zero/negative-rate cases.
 %
-%   See also mdemat.tools.analyze.weightedError,
-%   mdemat.tools.analyze.convergenceRates, mdemat.tools.analyze.summarizeConvergence,
+%   See also mdemat.utils.analyze.weightedError,
+%   mdemat.utils.analyze.convergenceRates, mdemat.utils.analyze.summarizeConvergence,
 %   mdemat.common.fem.samplingPlan, mdemat.common.fem.nestedSamplingPlan.
 %   mdemat.application.plasma.assessmentSamples.
 end

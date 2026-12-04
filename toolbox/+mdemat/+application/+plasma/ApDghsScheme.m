@@ -7,13 +7,10 @@ classdef ApDghsScheme < mdemat.application.plasma.VlasovScheme
     %   Vlasov-Poisson-Fokker-Planck equations using discontinuous Galerkin
     %   spatial discretization and operator splitting temporal integration.
     %
-    %   The scheme supports dealiasing to reduce aliasing errors in the
-    %   nonlinear coupling terms using three filter options:
-    %   1. Hou-Li high-order filter: preserves 12-15% more effective modes
-    %   2. Traditional 2/3 dealiasing rule: sharp spectral cutoff
-    %   3. Quasi time-consistent filter: preserves conservation laws and
-    %      Galilean invariance while suppressing numerical recurrence
-    %      (based on arxiv:1712.06433)
+    %   Optional high-mode multipliers are defined by hermiteFilter:
+    %   Hou-Li is per-step; tc is an exponential damping semigroup;
+    %   quasi-tc is the published step-dependent exponential policy.
+    %   These numerical filters do not replace a physical collision model.
     %
     % See also:
     %   mdemat.application.plasma.VlasovScheme
@@ -35,75 +32,65 @@ classdef ApDghsScheme < mdemat.application.plasma.VlasovScheme
         N
     end
 
+    properties (SetAccess=private)
+        Filter = [] % Immutable concrete modal method, prepared once.
+    end
+
     properties (Constant)
         Name = 'APDGHS' % Scheme name
     end
     
     methods
+        function obj = ApDghsScheme(varargin)
+            obj@mdemat.application.plasma.VlasovScheme(varargin{:});
+            obj.completeConstruction('mdemat.application.plasma.ApDghsScheme');
+        end
+
         function state = initialize(obj, state)
-            % INITIALIZE Initialize the DG Hermite spectral scheme.
-            %
-            %   state = initialize(obj, state) sets up the DGHS scheme
-            %   by assembling operators, fitting initial conditions,
-            %   and preparing visualization components.
-            
+            %INITIALIZE Fresh equilibrium coefficients, Poisson fields and history.
             arguments
                 obj mdemat.application.plasma.ApDghsScheme
                 state mdemat.application.plasma.ApHermiteState
             end
-            
-            %< Set up linear solver options
-            linOpts = struct('nnzTh', inf, 'condTh', inf); % always use backslash
-            obj.TDisc.reset(linOpts = linOpts);
-            obj.Poisson = mdemat.common.linalg.LinearSolver(nnzTh=Inf, condTh=Inf);
-
-            %< Assembly for weighted adjoint operators
-            % obj.xOpAAmb = mdemat.common.fem.WeightedAdjointAssembly( ...
-            %     state.XDisc, obj.Config.bcType, obj.Config.xPenaltyType);
-            obj.xOpAAmb = mdemat.common.fem.AdjointAssembly( ...
-                state.XDisc, obj.Config.bcType, obj.Config.xOpAType);
-            obj.xOpBAmb = mdemat.common.fem.AdjointAssembly( ...
-                state.XDisc, obj.Config.bcType, obj.Config.xOpBType);
-
-            %< Assembly for multiplier
-            obj.MultAmb = mdemat.common.fem.MultiplierAssembly( ...
-                state.XDisc);
-            
-            %< Assembly for source
-            obj.SrcAmb = mdemat.common.fem.SourceAssembly( ...
-                state.XDisc);
-            
-            %< Set initial condition for Hermite coefficients
-            state.setDof('D', state.XDisc.fit(obj.Config.ic, args={state.NVDofs}));
-
-            %< Set reference temperature
-            state.setCoefficient('T0', obj.Config.T0);
-
-            %< Set ion density coefficient
-            state.setCoefficient('rhoi', state.XDisc.fit(obj.Config.rhoi));
-
-            %< Set electric potential equilibrium coefficient
-            state.setCoefficient('phiInf', state.XDisc.fit(obj.Config.phiInf));
-
-            %< Set density equilibrium coefficient
-            state.setCoefficient('rhoInf', state.XDisc.fit(obj.Config.rhoInf));
-
-            %< Set square root of density equilibrium coefficient
-            state.setCoefficient('sqrtRhoInf', state.XDisc.fit(obj.Config.sqrtRhoInf));
-
-            %< Set mass term
-            obj.setMassTerm(state);
-            
-            %< Set transport term
-            obj.setTransportTerm(state);
-
-            %< Solve Poisson equation for initial potential
+            % Keep the certified sparse-LU fill policy for the AP Hermite core.
+            policy=struct('nnzTh',Inf,'condTh',Inf,'luPivotTolerance',[0.1,1e-8]);
+            obj.TDisc.reset(linOpts=policy);
+            state.setDof('D',state.XDisc.fit(obj.Config.ic,args={state.NVDofs}));
+            state.setCoefficient('T0',obj.Config.T0);
+            state.setCoefficient('rhoi',state.XDisc.fit(obj.Config.rhoi));
+            state.setCoefficient('phiInf',state.XDisc.fit(obj.Config.phiInf));
+            state.setCoefficient('rhoInf',state.XDisc.fit(obj.Config.rhoInf));
+            state.setCoefficient('sqrtRhoInf',state.XDisc.fit(obj.Config.sqrtRhoInf));
+            obj.prepare(state);
             obj.stepPoisson(state);
-            
-            %< Set initial history
-            state.updateHistory(obj.TDisc.Timeline.Now);
+            state.updateHistory(obj.TDisc.Time.Now);
         end
-        
+
+        function state = prepare(obj,state)
+            %PREPARE Rebind assemblies to restored coefficients, never refit them.
+            % Accepted D/Psi/Q, T0/rhoi/equilibrium, history and the restored
+            % integrator (including its linear policy) remain untouched.
+            arguments
+                obj mdemat.application.plasma.ApDghsScheme
+                state mdemat.application.plasma.ApHermiteState
+            end
+            state.bindTimeSource(@()obj.TDisc.Time.Now);
+            if obj.Config.useFilter&&isempty(obj.Filter),obj.Filter=obj.createFilter();end
+            obj.Poisson=obj.createPoissonSolver();
+            obj.xOpAAmb=mdemat.custom.dg.AdjointAssembly(state.XDisc,obj.Config.bcType,obj.Config.xOpAType);
+            obj.xOpBAmb=mdemat.custom.dg.AdjointAssembly(state.XDisc,obj.Config.bcType,obj.Config.xOpBType);
+            if isempty(state.XDisc.Element.Recipe)
+                obj.MultAmb=@(varargin)mdemat.common.fem.multiplicationMatrix(state.XDisc,varargin{:});
+            else
+                obj.MultAmb=@(varargin)nativeMultiplier(state.XDisc,varargin{:});
+            end
+            obj.SrcAmb=@(varargin)mdemat.common.fem.projectField(state.XDisc,varargin{:});
+            obj.setMassTerm(state);
+            obj.setTransportTerm(state);
+            % These are disposable coupled-stage caches, not accepted fields.
+            obj.N=[];obj.F=[];obj.S=[];
+        end
+
         function state = preStep(obj, state)
             % PRESTEP Preprocess operations before time step.
             %
@@ -138,17 +125,11 @@ classdef ApDghsScheme < mdemat.application.plasma.VlasovScheme
                 state mdemat.application.plasma.ApHermiteState
             end
 
-            dt = obj.TDisc.Timeline.StepSize;
+            dt = obj.TDisc.StepSize;
 
             if obj.IsSplitting
-                % Strang splitting scheme
-                % state = obj.stepLinear(state, dt);
-                % state = obj.stepLinearized(state, dt);
-                % state = obj.stepLinearized(state, dt);
-                % state = obj.stepNonlinear(state, dt);
-                state = obj.stepLinearized(state, dt / 2);
-                state = obj.stepNonlinear(state, dt);
-                state = obj.stepLinearized(state, dt / 2);
+                if obj.TDisc.NFactors~=2,error('mdemat:plasma:SplitMethod','APDGHS requires two physical factors.');end
+                obj.TDisc.step(fn={@linearizedFlow,@forceFlow},dt=dt);
             else
                 % Coupled implicit scheme
                 state = obj.stepCoupled(state, dt);
@@ -158,6 +139,14 @@ classdef ApDghsScheme < mdemat.application.plasma.VlasovScheme
 
             U = [state.Dofs.D, state.Dofs.Psi, state.Dofs.Q];
             obj.TDisc.add(U(:));
+            function values=linearizedFlow(method,options)
+                state=obj.stepLinearized(state,options.dt,method);
+                values=state.Dofs.D(:);
+            end
+            function values=forceFlow(method,options)
+                state=obj.stepNonlinear(state,options.dt,method,options.startTime);
+                values=state.Dofs.D(:);
+            end
         end
         
         function state = postStep(obj, state)
@@ -171,36 +160,11 @@ classdef ApDghsScheme < mdemat.application.plasma.VlasovScheme
                 state mdemat.application.plasma.ApHermiteState
             end
             
-            state.updateHistory(obj.TDisc.Timeline.Next);
+            state.updateHistory(obj.TDisc.Time.Next);
             
             obj.TDisc.advance();
         end
         
-        function state = finalize(obj, state)
-            % FINALIZE Finalize simulation with scheme and state reporting.
-            %
-            %   state = finalize(obj, state) performs final reporting
-            %   including scheme configuration details and state
-            %   information summary.
-            
-            arguments
-                obj mdemat.application.plasma.ApDghsScheme
-                state mdemat.application.plasma.ApHermiteState
-            end
-            
-            state.report();
-            
-            fprintf('[R] ODE Integrator: %s\n', class(obj.TDisc));
-            fprintf('[R] Final Time: %.6g\n', obj.Config.tFinal);
-            if obj.hasConfig('cfl') && ~isempty(obj.Config.cfl)
-                fprintf('[R] CFL number: %.3f\n', obj.Config.cfl);
-            end
-            if obj.hasConfig('dt') && ~isempty(obj.Config.dt)
-                fprintf('[R] Time step size: %.3f\n', obj.Config.dt);
-            end
-            fprintf('[R] Boundary Conditions: %s\n', obj.Config.bcType);
-        end
-       
     end
     
     methods
@@ -209,7 +173,7 @@ classdef ApDghsScheme < mdemat.application.plasma.VlasovScheme
             samples = mdemat.application.plasma.assessmentSamples(obj,state,coarse,field,time);
         end
         function fields = samplePlotFields(obj, state, plan)
-            fields = samplePlotFields@mdemat.internal.execution.MolScheme(obj, state, plan);
+            fields = samplePlotFields@mdemat.custom.execution.MolScheme(obj, state, plan);
             physical = mdemat.application.plasma.plotDistribution(state, plan, ...
                 obj.Observation.Plot.Components, obj.Config.vBBox);
             names = fieldnames(physical);
@@ -221,7 +185,7 @@ classdef ApDghsScheme < mdemat.application.plasma.VlasovScheme
             for name = {'F','Distance'}
                 if isfield(spatial,name{1}),spatial=rmfield(spatial,name{1});end
             end
-            fields = mdemat.internal.execution.plotReferenceFields(state.XDisc, spatial, ...
+            fields = mdemat.custom.execution.plotReferenceFields(state.XDisc, spatial, ...
                 obj.Observation.Plot.Components, plan, time);
             if isfield(exacts,'F') && isfield(obj.Observation.Plot.Components,'F')
                 physical = mdemat.application.plasma.plotDistribution(state,plan, ...
@@ -258,9 +222,9 @@ classdef ApDghsScheme < mdemat.application.plasma.VlasovScheme
             obj.addConfig('ic', default=@(x, nh) [ones(1, size(x, 2)); zeros(nh-1, size(x, 2))], ...
                 validator=@(x) isa(x, 'function_handle'));
             obj.addConfig('tSplitName', default='strang', ...
-                validator=@mdemat.internal.execution.OdeScheme.validateSplitName);
+                validator=@mdemat.custom.execution.OdeScheme.validateSplitName);
             obj.addConfig('tOdeIntName', default={'sdirk2', 'sdirk2'}, ...
-                validator=@mdemat.internal.execution.OdeScheme.validateOdeIntName);
+                validator=@mdemat.custom.execution.OdeScheme.validateOdeIntName);
             
             %< Add DGHS-specific required configuration options
             obj.addConfig('useSemiImplicit', default = true, ...
@@ -296,6 +260,18 @@ classdef ApDghsScheme < mdemat.application.plasma.VlasovScheme
             
             %< Call parent configure
             obj = configure@mdemat.application.plasma.VlasovScheme(obj);
+
+            names = obj.Config.tOdeIntName;
+            if ~isempty(obj.Config.tSplitName)
+                assert(numel(names) == 2, 'mdemat:plasma:SplittingConfiguration', ...
+                    'Split APDGHS requires exactly two factors.');
+            end
+            if ~isempty(obj.Config.tSplitName)
+                assert(ismember(names{2}, {'be','sdirk2'}), ...
+                    'mdemat:plasma:NonlinearTimeMethod', ...
+                    'ApDghsScheme nonlinear factor supports {be,sdirk2} only.');
+            end
+
             
             %< Determine spatial discretization identifier
             xId = sprintf('%s%d', upper(obj.Name), obj.Config.xBasisOrder);
@@ -312,7 +288,7 @@ classdef ApDghsScheme < mdemat.application.plasma.VlasovScheme
 
     end
     
-    methods (Access = private)
+    methods (Access = protected)
         function obj = setMassTerm(obj, state)
             % SETMASSTERM Set up mass term matrices.
             
@@ -330,38 +306,38 @@ classdef ApDghsScheme < mdemat.application.plasma.VlasovScheme
         function obj = setTransportTerm(obj, state)
             % SETTRANSPORTTERM Set up transport term operators.
 
-            T0 = obj.Config.T0;
-            matD = obj.xOpAAmb.assembleMatrix(1);
+            T0=state.Coefs.T0;if isempty(T0),T0=obj.Config.T0;end
+            matD = obj.xOpAAmb.assemblePair(1);
             % sqrtRhoInf = state.Coefs.sqrtRhoInf;
             % rhs = 2 * T0 * matD{2, 1}{1} * sqrtRhoInf;            
             % f = @(x) reshape(state.XDisc.eval([], sqrtRhoInf), 1, []);
-            % lhs = obj.MultAmb.assembleMatrix(f);
+            % lhs = obj.MultAmb(f);
             % EInf = lhs \ rhs;
             EInf = obj.Config.EInf;
-            matI = obj.MultAmb.assembleMatrix(EInf);
+            matI = obj.MultAmb(EInf);
             obj.xOpA = cell(2, 2);
             obj.xOpA{1, 2} = -sqrt(T0) * matD{1, 2}{1} - matI ./ (2*sqrt(T0));
             obj.xOpA{2, 1} = +sqrt(T0) * matD{2, 1}{1} - matI ./ (2*sqrt(T0));
             obj.xOpA{1, 1} = +sqrt(T0) * matD{1, 1}{1};
 
-            matD = obj.xOpBAmb.assembleMatrix(1);
+            matD = obj.xOpBAmb.assemblePair(1);
             % sqrtRhoInf = state.Coefs.sqrtRhoInf;
             % rhs = 2 * T0 * matD{2, 1}{1} * sqrtRhoInf;
             % f = @(x) reshape(state.XDisc.eval([], sqrtRhoInf), 1, []);
-            % lhs = obj.MultAmb.assembleMatrix(f);
+            % lhs = obj.MultAmb(f);
             % EInf = lhs \ rhs;
             EInf = obj.Config.EInf;
-            matI = obj.MultAmb.assembleMatrix(EInf);
+            matI = obj.MultAmb(EInf);
             obj.xOpB = cell(2, 2);
             obj.xOpB{1, 2} = -sqrt(T0) * matD{1, 2}{1} - matI ./ (2*sqrt(T0));
             obj.xOpB{2, 1} = +sqrt(T0) * matD{2, 1}{1} - matI ./ (2*sqrt(T0));
             obj.xOpB{1, 1} = -sqrt(T0) * matD{1, 1}{1};
             
             %< Prestored weighted operators
-            % T0 = obj.Config.T0;
+            % T0=state.Coefs.T0;if isempty(T0),T0=obj.Config.T0;end
             % weight = obj.Config.sqrtRhoInf;
             % dWeight = obj.Config.dSqrtRhoInf;
-            % D = obj.xOpAAmb.assembleMatrix(sqrt(T0), weight, dWeight=dWeight);
+            % D = obj.xOpAAmb.assemblePair(sqrt(T0), weight, dWeight=dWeight);
             % obj.xOpA = cell(2, 2);
             % obj.xOpA{1, 2} = D{1, 2}{1};
             % obj.xOpA{2, 1} = D{2, 1}{1};
@@ -448,8 +424,7 @@ classdef ApDghsScheme < mdemat.application.plasma.VlasovScheme
             % ADDELECTRIC Add linearized Poisson coupling term.
             ng = state.NXDofs;
             rhoInf = state.Coefs.rhoInf;
-            f = @(x) reshape(state.XDisc.eval([], rhoInf), 1, []);
-            T = obj.MultAmb.assembleMatrix(f);
+            T = obj.MultAmb(coefficientField(state.XDisc,rhoInf));
             [cv, ch] = obj.poissonGauge(state);
 
             if obj.IsSplitting
@@ -481,7 +456,7 @@ classdef ApDghsScheme < mdemat.application.plasma.VlasovScheme
             epsilon = obj.Config.epsilon;
             tau = obj.Config.tau;
             nh = state.NVDofs;
-            T = obj.MultAmb.assembleMatrix(1);
+            T = obj.MultAmb(1);
             if obj.IsSplitting
                 for k = 2:nh
                     obj.L{1}{k, k} = -(k - 1) * T * epsilon / tau;
@@ -502,8 +477,7 @@ classdef ApDghsScheme < mdemat.application.plasma.VlasovScheme
 
             ng = state.NXDofs;
             rhoInf = state.Coefs.rhoInf;
-            f = @(x) reshape(state.XDisc.eval([], rhoInf), 1, []);
-            T = obj.MultAmb.assembleMatrix(f);
+            T = obj.MultAmb(coefficientField(state.XDisc,rhoInf));
             
             [cv, ch] = obj.poissonGauge(state);
             lhs = [
@@ -550,7 +524,7 @@ classdef ApDghsScheme < mdemat.application.plasma.VlasovScheme
             W0 = state.Dofs.D(:);
             
             if obj.IsSplitting
-                tDisc = obj.TDisc.getFactor(1);
+                tDisc = obj.TDisc.Factors{1};
                 tDisc.update(W0);
                 W = tDisc.step(dt=dt, L=obj.L{1}, M=obj.M{1});
             else
@@ -563,14 +537,15 @@ classdef ApDghsScheme < mdemat.application.plasma.VlasovScheme
             state.Dofs.D = reshape(W, [], nh);
         end
 
-        function state = stepLinearized(obj, state, dt)
+        function state = stepLinearized(obj, state, dt, method)
             % STEPLINEAR Perform linearized step.
 
             nh = state.NVDofs;
             W0 = [state.Dofs.D(:); state.Dofs.Psi(:); state.Dofs.Q(:); 0];
             
             if obj.IsSplitting
-                tDisc = obj.TDisc.getFactor(1);
+                if nargin<4,method=obj.TDisc.Factors{1};end
+                tDisc=method;
                 tDisc.update(W0);
                 W = tDisc.step(dt=dt, ...
                     L=obj.L{1}, M=obj.M{1}, ...
@@ -588,103 +563,66 @@ classdef ApDghsScheme < mdemat.application.plasma.VlasovScheme
             state.Dofs.Q = W(:, nh+2);
         end
         
-        function state = stepNonlinear(obj, state, dt)
-            % STEPNONLINEAR Perform nonlinear electric field coupling step.
-
-            tDisc = obj.TDisc.getFactor(2);
-            switch class(tDisc)
-                case 'mdemat.common.ode.BeIntegrator'
-                    state = obj.stepNonlinearBe(state, dt);
-                case 'mdemat.common.ode.Sdirk2Integrator'
-                    state = obj.stepNonlinearSdirk2(state, dt);
-                otherwise
-                    assert(all(0, 'all'), 'mdemat:application:plasma:ApDghsScheme:InvalidOdeInt', ...
-                        '%s', 'Unsupported ODE integrator for nonlinear step.');
-            end
+        function state = stepNonlinear(obj, state, dt, method, start)
+            if nargin<4,method=obj.TDisc.Factors{2};end
+            if nargin<5,start=method.Time.Now;end
+            state=obj.stepFrozenForce(state,dt,method,start);
         end
-        
     end
 
     methods (Access = protected)
         function [constant, weightedMean] = poissonGauge(obj, state)
             % POISSONGAUGE Physical mean of Psi/sqrt(rhoInf), not a
             % Euclidean inner product of mass-normalized coefficients.
-            constant = obj.SrcAmb.assembleVector(@(x) ones(1, size(x, 2)));
-            multiplier = obj.MultAmb.assembleMatrix( ...
+            constant = obj.SrcAmb(@(x) ones(1, size(x, 2)));
+            multiplier = obj.MultAmb( ...
                 @(x) 1 ./ obj.Config.sqrtRhoInf(x));
             weightedMean = multiplier.' * state.XDisc.integrationWeights();
         end
 
-        function state = stepNonlinearBe(obj, state, dt)
-            % STEPNONLINEARBE Perform nonlinear electric field coupling
-            % step using backward Euler method.
-
-            nh = state.NVDofs;
-            epsilon = obj.Config.epsilon;
-
-            D = state.Dofs.D;
-            Q = state.Dofs.Q;
-            sqrtRhoInf = state.Coefs.sqrtRhoInf;
-            f = @(x) reshape(state.XDisc.eval([], sqrtRhoInf.*Q), 1, []);
-            T = obj.MultAmb.assembleMatrix(f);
-            DNew = zeros(size(D));
-            DNew(:, 1) = D(:, 1);
-            for k = 2:nh
-                previous = DNew(:, k-1);
-                if k == 2
-                    previous = previous - sqrtRhoInf;
-                end
-                DNew(:, k) = D(:, k) + dt * sqrt(k-1) ...
-                    * (T * previous) / epsilon;
+        function state=stepFrozenForce(obj,state,dt,method,start)
+            %STEPFROZENFORCE Affine Hermite force with fixed DInf and Q.
+            % Only the physical lower-mode recurrence is model-specific;
+            % common.ode composes stages and checks their original residual.
+            arguments
+                obj
+                state
+                dt (1,1) double {mustBeReal,mustBeFinite,mustBePositive}
+                method (1,1)
+                start (1,1) double {mustBeReal,mustBeFinite}=0
             end
-            state.Dofs.D = DNew;
+            supported=isa(method,'mdemat.common.dae.structured.ExrkIntegrator')|| ...
+                isa(method,'mdemat.common.dae.structured.DirkIntegrator')|| ...
+                isa(method,'mdemat.common.dae.structured.FeIntegrator')|| ...
+                isa(method,'mdemat.common.dae.structured.BeIntegrator')|| ...
+                isa(method,'mdemat.common.ode.ExrkIntegrator')||isa(method,'mdemat.common.ode.DirkIntegrator');
+            if ~supported,error('mdemat:plasma:UnsupportedForceFlow','Use one actual ERK/DIRK force method.');end
+            D=state.Dofs.D;Q=state.Dofs.Q;sqrtRhoInf=state.Coefs.sqrtRhoInf;
+            DInf=zeros(size(D),'like',D);DInf(:,1)=sqrtRhoInf;
+            T=obj.MultAmb(coefficientField(state.XDisc,sqrtRhoInf.*Q));
+            rates=sqrt(1:state.NVDofs-1)/obj.Config.epsilon;
+            if isa(method,'mdemat.common.ode.OdeIntegrator')
+                problem=struct('Rhs',@force,'SolveStage',@solveStage);
+                state.Dofs.D=method.applySubflow(problem,D,start,dt,[]);
+            else
+                shape=size(D);rhs=@(values)reshape(force(start,reshape(values,shape)),[],1);
+                solver=mdemat.application.plasma.HermiteForceStageSolver(T,rates,DInf);
+                previous=method.setImplicitStageSolver(solver);
+                stageSolverGuard=onCleanup(@()method.setImplicitStageSolver(previous));
+                candidate=method.applySubflow(D(:),start,dt,M=speye(numel(D)),F=rhs);
+                state.Dofs.D=reshape(candidate,shape);clear stageSolverGuard
+            end
+            function value=force(~,values)
+                value=zeros(size(values),'like',values);
+                value(:,2:end)=(T*(values(:,1:end-1)-DInf(:,1:end-1))).*rates;
+            end
+            function values=solveStage(~,alpha,base,~)
+                values=solveHermiteStage(T,rates,DInf,alpha,base);
+            end
         end
-
-        function state = stepNonlinearSdirk2(obj, state, dt)
-            % STEPNONLINEARSDIRK2 Perform nonlinear step using second-order
-            % SDIRK method.
-
-            nh = state.NVDofs;
-            epsilon = obj.Config.epsilon;
-
-            D = state.Dofs.D;
-            Q = state.Dofs.Q;
-            sqrtRhoInf = state.Coefs.sqrtRhoInf;
-            DInf = zeros(size(D));
-            DInf(:, 1) = sqrtRhoInf;
-            f = @(x) reshape(state.XDisc.eval([], sqrtRhoInf.*Q), 1, []);
-            T = obj.MultAmb.assembleMatrix(f);
-
-            %< First stage
-            gamma = 1 - sqrt(2)/2;
-            a11 = gamma;
-            F1 = zeros(size(D));
-            D1 = zeros(size(D));
-            D1(:, 1) = D(:, 1);
-            for k = 2:nh
-                F1(:, k) = sqrt(k-1) .* (T * (D1(:, k-1) - DInf(:, k-1))) / epsilon;
-                D1(:, k) = D(:, k) + a11 * dt * F1(:, k);
-            end
-
-            %< Second stage
-            a21 = 1-gamma; a22 = gamma;
-            F2 = zeros(size(D));
-            D2 = zeros(size(D));
-            D2(:, 1) = D(:, 1);
-            for k = 2:nh
-                F2(:, k) = sqrt(k-1) .* (T * (D2(:, k-1) - DInf(:, k-1))) / epsilon;
-                D2(:, k) = D(:, k) + a21 * dt * F1(:, k) + a22 * dt * F2(:, k);
-            end
-
-            %< Final stage
-            b1 = 1-gamma; b2 = gamma;
-            DNew = D + dt * (b1 * F1 + b2 * F2);
-            state.Dofs.D = DNew;
-        end
-
     end
 
-    methods (Access = private)
+    methods (Access = protected)
 
         function state = stepCoupled(obj, state, dt)
             % STEPCOUPLED Perform coupled step with fixed-point iteration.
@@ -738,7 +676,7 @@ classdef ApDghsScheme < mdemat.application.plasma.VlasovScheme
             
             obj.N = repmat({sparse(ng, ng)}, nh, nh);
             sqrtRhoInf = state.Coefs.sqrtRhoInf;
-            Tn = obj.MultAmb.assembleMatrix(sqrtRhoInf .* Q);
+            Tn = obj.MultAmb(sqrtRhoInf .* Q);
             for k = 2:nh
                 obj.N{k, k-1} = sqrt(k-1) * Tn;
             end
@@ -758,7 +696,7 @@ classdef ApDghsScheme < mdemat.application.plasma.VlasovScheme
 
             obj.N = repmat({sparse(ng, ng)}, nh, nh);
             sqrtRhoInf = state.Coefs.sqrtRhoInf;
-            Tn = obj.MultAmb.assembleMatrix(sqrtRhoInf .* Q);
+            Tn = obj.MultAmb(sqrtRhoInf .* Q);
             for k = 2:nh
                 obj.N{k, k-1} = sqrt(k-1) * Tn;
             end
@@ -786,7 +724,7 @@ classdef ApDghsScheme < mdemat.application.plasma.VlasovScheme
             obj.F = repmat({sparse(ng, 1)}, nh, 1);
             sqrtRhoInf = state.Coefs.sqrtRhoInf;
             rhoInf = state.Coefs.rhoInf;
-            Tn = obj.MultAmb.assembleMatrix(sqrtRhoInf .* Q);
+            Tn = obj.MultAmb(sqrtRhoInf .* Q);
             for k = 2:nh
                 obj.F{k} = sqrt(k-1) * Tn * D(:, k-1);
             end
@@ -816,28 +754,49 @@ classdef ApDghsScheme < mdemat.application.plasma.VlasovScheme
             
             if nargin < 3, k = 1:nh; end
 
-            dt = obj.TDisc.Timeline.StepSize;
-            epsilon = obj.Config.epsilon;
-            beta = obj.Config.dealiasingBeta;
-            gamma = obj.Config.dealiasingGamma;
-            c = obj.Config.dealiasingCutoff;
-            k0 = k - 1;
-            eta = k0 / nh;
-
-            switch lower(obj.Config.dealiasingType)
-                case 'hou-li'
-                    g = @(eta, dt) 1;
-                case 'tc'
-                    g = @(eta, dt) epsilon * dt;
-                case 'quasi-tc'
-                    g = @(eta, dt) (epsilon * dt).^(1-eta.^gamma);
-                otherwise
-                    assert(all(0, 'all'), 'mdemat:application:plasma:ApDghsScheme:InvalidDealiasingType', ...
-                        '%s', ['Invalid dealiasing type: ', obj.Config.dealiasingType]);
-            end
-
-            sigma = (eta <= c) .* 1 + (eta > c) .* exp(-beta * (eta).^gamma) .* g(eta, dt);
+            dt = obj.TDisc.StepSize;
+            if isempty(obj.Filter),obj.Filter=obj.createFilter();end
+            sigma=obj.Filter.weights(nh,dt,modes=k);
             D(:, k) = D(:, k) .* sigma;
         end
     end
+    methods (Access=protected)
+
+        function value=captureMethodWorkspace(obj)
+            value=struct('Parent',captureMethodWorkspace@mdemat.application.plasma.VlasovScheme(obj));
+            value.xOpA=obj.xOpA;
+            value.xOpB=obj.xOpB;
+            value.P=obj.P;
+            value.A=obj.A;
+            value.B=obj.B;
+            value.C=obj.C;
+            value.N=obj.N;
+            value.Filter=obj.Filter;
+            value.Poisson=obj.Poisson;
+            value.PoissonWorkspace=[];
+            if ~isempty(obj.Poisson),value.PoissonWorkspace=obj.Poisson.captureWorkspace();end
+        end
+        function restoreMethodWorkspace(obj,value)
+            restoreMethodWorkspace@mdemat.application.plasma.VlasovScheme(obj,value.Parent);
+            obj.xOpA=value.xOpA;
+            obj.xOpB=value.xOpB;
+            obj.P=value.P;
+            obj.A=value.A;
+            obj.B=value.B;
+            obj.C=value.C;
+            obj.N=value.N;
+            obj.Filter=value.Filter;
+            obj.Poisson=value.Poisson;
+            if ~isempty(obj.Poisson),obj.Poisson.restoreWorkspace(value.PoissonWorkspace);end
+        end
+        function solver=createPoissonSolver(~)
+            solver=mdemat.common.linalg.DirectSolver();
+        end
+        function filter=createFilter(obj)
+            filter=mdemat.common.spm.createModalFilter(string(obj.Config.dealiasingType), ...
+                beta=obj.Config.dealiasingBeta,gamma=obj.Config.dealiasingGamma, ...
+                cutoff=obj.Config.dealiasingCutoff,timeScale=obj.Config.epsilon);
+        end
+    end
+
 end

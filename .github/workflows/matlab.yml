@@ -24,7 +24,7 @@ jobs:
         uses: matlab-actions/run-command@v3
         with:
           command: buildtool analyzer
-      - name: Required tests including migrated v4 tests; measured 80 percent gate
+      - name: Required tests with measured 80 percent coverage gate
         uses: matlab-actions/run-command@v3
         with:
           command: buildtool test
@@ -42,9 +42,18 @@ jobs:
       - uses: matlab-actions/setup-matlab@v3
         with:
           release: R2025b
-      - uses: matlab-actions/run-command@v3
+      - name: All 76 mandatory FEM family cell and order cases
+        uses: matlab-actions/run-command@v3
         with:
-          command: buildtool numerical
+          command: buildtool femFamilies
+      - name: Full FEM convergence catalog without diagnostic case filters
+        uses: matlab-actions/run-command@v3
+        with:
+          command: buildtool femConvergence
+      - name: Independent numerical and solver suite
+        uses: matlab-actions/run-command@v3
+        with:
+          command: addpath('buildUtilities'); runToolboxTests(Suite="numerical")
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -69,10 +78,41 @@ jobs:
           name: symbolic-checks
           path: outputs/checks/
 
+  optional-tensors:
+    name: Explicit native HT and TT capability
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: matlab-actions/setup-matlab@v3
+        with:
+          release: R2025b
+      - name: Verify pinned sources, weighted operators and numeric records
+        uses: matlab-actions/run-command@v3
+        with:
+          command: setupMdeMat; runTests(Suite="lowrank")
+
+  native:
+    name: Explicit native C kernel and portable agreement
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: matlab-actions/setup-matlab@v3
+        with:
+          release: R2025b
+      - name: Select installed C compiler and require compiled conformance
+        uses: matlab-actions/run-command@v3
+        with:
+          command: mex -setup C; buildtool nativeTest; runTests(Pattern="^(TestStencilBackends|TestFdmStencils|TestFdmTensor)/")
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-checks
+          path: outputs/checks/
+
   package:
     name: Installable artifact from native temporary directory
     runs-on: windows-latest
-    needs: [required, numerical, symbolic]
+    needs: [required, numerical, symbolic, optional-tensors, native]
     steps:
       - uses: actions/checkout@v4
       - uses: matlab-actions/setup-matlab@v3
@@ -81,7 +121,7 @@ jobs:
       - name: Build the gated artifact
         uses: matlab-actions/run-command@v3
         with:
-          command: addpath('buildUtilities'); packageToolboxArtifact(Overwrite=true)
+          command: mex -setup C; addpath('buildUtilities'); buildNativeKernels; packageToolboxArtifact(Overwrite=true)
       - name: Verify in a new MATLAB process after packaging exits
         uses: matlab-actions/run-command@v3
         with:

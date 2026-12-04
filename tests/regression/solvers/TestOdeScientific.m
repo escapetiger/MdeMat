@@ -27,7 +27,7 @@ classdef TestOdeScientific < matlab.unittest.TestCase
         end
 
         function implicitStagesSolveTheActualNonlinearEquation(testCase)
-            integrator = mdemat.common.ode.BeIntegrator(0.2);
+            integrator = mdemat.common.dae.structured.BeIntegrator(0.2);
             result = TestOdeScientific.advance(integrator, 1, 1, F=@(u) -u.^2, M=1);
             expected = (sqrt(1.8)-1)/0.4;
             testCase.verifyEqual(result, expected, 'AbsTol', 2e-11);
@@ -41,7 +41,7 @@ classdef TestOdeScientific < matlab.unittest.TestCase
 
             % An explicit predictor is negative for this stiff positive
             % decay and would select the other algebraic quadratic root.
-            stiff = mdemat.common.ode.BeIntegrator(10);
+            stiff = mdemat.common.dae.structured.BeIntegrator(10);
             result = TestOdeScientific.advance(stiff, 1, 1, F=@(u) -u.^2, M=1);
             testCase.verifyEqual(result, (sqrt(41)-1)/20, 'AbsTol', 2e-11);
 
@@ -62,7 +62,7 @@ classdef TestOdeScientific < matlab.unittest.TestCase
         end
 
         function nonlinearFailureIsExplicit(testCase)
-            integrator = mdemat.common.ode.BeIntegrator(1);
+            integrator = mdemat.common.dae.structured.BeIntegrator(1);
             integrator.NonlinearMaxIterations = 1;
             testCase.verifyError(@() TestOdeScientific.advance(integrator, 1, 1, ...
                 F=@(u) -10*u.^3, M=1), 'mdemat:ode:NonlinearStageFailed');
@@ -90,12 +90,12 @@ classdef TestOdeScientific < matlab.unittest.TestCase
             second = [-1, 0; 0, -2];
             initial = [1; 0.2];
             exact = expm(0.5*(first+second))*initial;
-            constructors = {@mdemat.common.ode.LieTrotterIntegrator, @mdemat.common.ode.StrangIntegrator};
+            constructors = {@mdemat.common.splitting.LieTrotterIntegrator, @mdemat.common.splitting.StrangIntegrator};
             for method = 1:2
                 errors = zeros(1, 3);
                 for level = 1:3
                     integrator = constructors{method}(factors={ ...
-                        mdemat.common.ode.Sdirk4Integrator(0.5), mdemat.common.ode.Sdirk4Integrator(0.5)});
+                        mdemat.common.dae.structured.Sdirk4Integrator(0.5), mdemat.common.dae.structured.Sdirk4Integrator(0.5)});
                     value = TestOdeScientific.advance(integrator, initial, 4*2^(level-1), ...
                         L={first, second}, M={eye(2), eye(2)});
                     errors(level) = norm(value-exact);
@@ -127,22 +127,22 @@ classdef TestOdeScientific < matlab.unittest.TestCase
         end
 
         function splitImplicitFactorsRetainTheirNonlinearTerms(testCase)
-            integrator = mdemat.common.ode.StrangIntegrator(factors={ ...
-                mdemat.common.ode.BeIntegrator(0.2), mdemat.common.ode.Sdirk2Integrator(0.2)});
+            integrator = mdemat.common.splitting.StrangIntegrator(factors={ ...
+                mdemat.common.dae.structured.BeIntegrator(0.2), mdemat.common.dae.structured.Sdirk2Integrator(0.2)});
             value = TestOdeScientific.advance(integrator, 1, 1, ...
                 F={@(u) ones(size(u)), @(u) 2*ones(size(u))});
             testCase.verifyEqual(value, 1.6, 'AbsTol', 2e-11);
         end
 
         function semiLagrangianInflowUsesBothTimeEndpoints(testCase)
-            mesh = mdemat.data.mesh.UniformGrid([0, 1], 4);
-            element = mdemat.common.fem.BH1SLOrthotopeElement.nodal(1, 3);
-            space = mdemat.common.fem.FiniteElementSpace(mesh, element);
-            problem = mdemat.solver.hyperbolic.advectionProblem(1, @(x) exp(-x(1, :)), ...
+            mesh = mdemat.data.mesh.Grid.uniform([0, 1], 4);
+            element = mdemat.common.fem.orthotopeExpansion(1, 2, representation="nodal");
+            space = mdemat.common.fem.Space(mesh, element);
+            problem = mdemat.application.hyperbolic.advectionProblem(1, @(x) exp(-x(1, :)), ...
                 boundaryType="dirichlet", boundaryValue=@(x, t) exp(t-x(1, :)));
-            solution = mdemat.solver.hyperbolic.solveAdvection(problem, space, ...
-                mdemat.common.ode.Bdf2Integrator(0.2), dt=0.1, method="sldg");
-            rule = mdemat.common.quadrature.GaussLegendreRule(1);
+            solution = mdemat.application.hyperbolic.solveAdvection(problem, space, ...
+                mdemat.common.dae.structured.Bdf2Integrator(0.2), dt=0.1, method="sldg");
+            rule = mdemat.common.integrate.GaussLegendreRule(1);
             [nodes, weights] = rule.generate(element.Geometry, 8);
             error = space.eval(nodes, solution.U)-space.feval(@(x) exp(0.2-x(1, :)), nodes);
             testCase.verifyLessThan(sqrt(kron(ones(4, 1)/4, weights(:)).'*(error.^2)), 4e-4);
@@ -152,13 +152,13 @@ classdef TestOdeScientific < matlab.unittest.TestCase
             [names, ~] = TestOdeScientific.catalog();
             for method = 1:numel(names)
                 for velocity = [-0.9, 0.7]
-                    mesh = mdemat.data.mesh.UniformGrid([-0.3, 1.2], 4);
-                    element = mdemat.common.fem.BH1SLOrthotopeElement.nodal(1, 3);
-                    space = mdemat.common.fem.FiniteElementSpace(mesh, element);
-                    problem = mdemat.solver.hyperbolic.advectionProblem(velocity, ...
+                    mesh = mdemat.data.mesh.Grid.uniform([-0.3, 1.2], 4);
+                    element = mdemat.common.fem.orthotopeExpansion(1, 2, representation="nodal");
+                    space = mdemat.common.fem.Space(mesh, element);
+                    problem = mdemat.application.hyperbolic.advectionProblem(velocity, ...
                         @(x) 1+2*x(1, :), boundaryType="dirichlet", ...
                         boundaryValue=@(x, t) 1+2*(x(1, :)-velocity*t));
-                    solution = mdemat.solver.hyperbolic.solveAdvection(problem, space, ...
+                    solution = mdemat.application.hyperbolic.solveAdvection(problem, space, ...
                         TestOdeScientific.create(names(method), 0.27), dt=0.09, method="sldg");
                     nodes = space.Element.Volume.Nodes;
                     expected = space.feval(@(x) 1+2*(x(1, :)-0.27*velocity), nodes);
@@ -193,8 +193,8 @@ classdef TestOdeScientific < matlab.unittest.TestCase
                     integrator.reset();
                     value = 1;
                     base = 1/(8*2^(level-1));
-                    while ~integrator.Timeline.IsExhausted
-                        integrator.setTimeStep(dt=base*(1+0.2*sin(2*pi*integrator.Timeline.Now)));
+                    while ~integrator.IsFinished
+                        integrator.setTimeStep(dt=base*(1+0.2*sin(2*pi*integrator.Time.Now)));
                         integrator.update(value);
                         value = integrator.step(L=-1, S=@(~, t) 2*t+t.^2, M=1);
                         integrator.advance();
@@ -208,7 +208,7 @@ classdef TestOdeScientific < matlab.unittest.TestCase
         function legacyBdf3StartupRetainsItsDocumentedGlobalOrder(testCase)
             errors = zeros(1, 3);
             for level = 1:3
-                integrator = mdemat.common.ode.Bdf3Integrator(1);
+                integrator = mdemat.common.dae.structured.Bdf3Integrator(1);
                 integrator.Startup = "legacy";
                 value = TestOdeScientific.advance(integrator, 1, 16*2^(level-1), L=-1, M=1);
                 errors(level) = abs(value-exp(-1));
@@ -219,7 +219,7 @@ classdef TestOdeScientific < matlab.unittest.TestCase
         end
 
         function explicitStepOverrideInvalidatesImplicitFactorization(testCase)
-            integrator = mdemat.common.ode.BeIntegrator(1);
+            integrator = mdemat.common.dae.structured.BeIntegrator(1);
             % Fill the complete timeline queue so HasStepSizeChanged is
             % false before the explicit override; a startup-only test misses
             % the stale factorization after accepted constant-size steps.
@@ -246,15 +246,15 @@ classdef TestOdeScientific < matlab.unittest.TestCase
         end
 
         function integrator = create(name, final)
-            factory = str2func("mdemat.common.ode."+name);
+            factory = str2func("mdemat.common.dae.structured."+name);
             integrator = factory(final);
         end
 
         function value = advance(integrator, initial, steps, varargin)
             value = initial;
             integrator.reset();
-            dt = integrator.Timeline.Final/steps;
-            while ~integrator.Timeline.IsExhausted
+            dt = integrator.Time.Final/steps;
+            while ~integrator.IsFinished
                 integrator.setTimeStep(dt=dt);
                 integrator.update(value);
                 value = integrator.step(varargin{:});

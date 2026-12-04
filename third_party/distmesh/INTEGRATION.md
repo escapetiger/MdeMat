@@ -15,7 +15,7 @@ it before returning. Upstream meshing and convergence rules are unchanged.
 From a loaded MdeMat toolbox:
 
 ```matlab
-folder = fullfile(mdemat.tools.environment.toolboxRoot(), 'examples', 'geometry');
+folder = fullfile(mdemat.utils.environment.toolboxRoot(), 'examples', 'geometry');
 addpath(folder);
 result = ex04_nonuniform_trimesh(ElementSize=0.25, MakePlots=false, Seed=0);
 mesh = result.mesh;

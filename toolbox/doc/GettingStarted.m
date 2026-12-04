@@ -2,7 +2,7 @@ function result = GettingStarted()
 %GETTINGSTARTED Use MdeMat without plotting or implicit file output.
 %   The installed toolbox adds one path root for the mdemat namespace.
 %   Explicit guide entry after installation:
-%     addpath(fullfile(mdemat.tools.environment.toolboxRoot(), 'doc'))
+%     addpath(fullfile(mdemat.utils.environment.toolboxRoot(), 'doc'))
 %     result = GettingStarted();
 %   Remove that optional documentation path afterwards if it is no longer used.
 %   Core numerical methods use base MATLAB. Symbolic inputs and source
@@ -16,12 +16,14 @@ function result = GettingStarted()
 %   UNVERIFIED; UTC/seed/code version are explicit caller provenance inputs.
 %
 %   See also mdemat.common.fdm.secondDerivative,
-%   mdemat.tools.analyze.weightedError, mdemat.tools.io.createRunRecord,
-%   mdemat.tools.environment.describe, mdemat.tools.io.writeRecord.
+%   mdemat.utils.analyze.weightedError, mdemat.utils.io.createRunRecord,
+%   mdemat.utils.environment.describe, mdemat.utils.io.writeRecord,
+%   FunctionsAndQuadrature, ApplicationSolvers, NumericalProcesses,
+%   RuntimeReports, TableFiles.
 [L, x, boundaryLift, h] = mdemat.common.fdm.secondDerivative(15, [0, 1]);
 u = (-L) \ (2*ones(size(x)) + boundaryLift*[0; 0]);
 exact = x .* (1-x);
-assessment = mdemat.tools.analyze.weightedError(u.', exact.', h*ones(size(x)));
+assessment = mdemat.utils.analyze.weightedError(u.', exact.', h*ones(size(x)));
 result = struct('Coordinates', x, 'Values', u, 'Reference', exact, ...
     'Assessment', assessment, 'Equation', '-u''''=2, u(0)=u(1)=0');
 end

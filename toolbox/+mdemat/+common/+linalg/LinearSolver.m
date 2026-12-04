@@ -1,385 +1,294 @@
-classdef LinearSolver < handle
-    % LINEARSOLVER Adaptive linear solver with stateful caching.
-    %
-    %   LinearSolver automatically detects matrix properties like sparsity
-    %   and condition number to choose between  methods and iterative
-    %   methods with optional preconditioning for optimal performance.
-    %   Uses MATLAB's optimized decomposition function for  factorization.
-    %
-    %   The solver uses sparsity and condition number thresholds to
-    %   determine the optimal solution strategy, with factorization caching
-    %   for repeated solves with the same matrix.
-
-    properties
-        NnzTh % Sparsity threshold for direct vs iterative method selection
-        CondTh % Condition number threshold for preconditioner activation
-        KrylovOpts % Options structure for iterative solver
-        Lhs % Cached left-hand side matrix
-        Rhs % Cached right-hand side vector
-        Decomp % Cached matrix decomposition with metadata
-        IsPrecomputed % Flag indicating if precomputation is current
-        LhsHash % Optional diagnostic identity; equality controls reuse
+classdef (Abstract) LinearSolver < handle
+    %LINEARSOLVER Ax=b lifecycle; concrete methods own their actual mathematics.
+    % Readonly bindings include numeric class, storage and real/complex identity.
+    % Runtime callbacks cannot reenter or replace an active operator/cache.
+    properties (SetAccess=private)
+        NnzTh
+        CondTh
+        KrylovOpts
+        Lhs=[]
+        Rhs=[]
+        Decomp=struct('type','none','data',[],'isSpd',false)
+        IsPrecomputed=false
+        LhsHash=[]
+        RecordHash (1,1) logical
+        Method (1,1) string
+        Preconditioner (1,1) string
+        AbsoluteTolerance (1,1) double
+        LuPivotTolerance (1,2) double
+        Report (1,1) struct=struct()
+        Status (1,1) string="READY"
+        Solution=[]
+        SelectionReport (1,1) struct=struct()
     end
-
-    properties (SetAccess = private)
-        RecordHash (1, 1) logical % Explicitly enable diagnostic array hashing
+    properties (Access=private)
+        Policy (1,1) struct
+        Running (1,1) logical=false
+        LhsBound (1,1) logical=false
+        RhsBound (1,1) logical=false
     end
-
     methods
-        function obj = LinearSolver(options)
-            % LINEARSOLVER Construct an instance of LinearSolver.
-            %
-            %   obj = LinearSolver() creates LinearSolver with default
-            %   settings.
-            %
-            %   obj = LinearSolver(Name=Value) creates LinearSolver with
-            %   specified options using @a Name and @a Value pairs.
-
-            arguments
-                options.nnzTh{mustBeNumeric, mustBePositive} = 1e5
-                options.condTh{mustBeNumeric, mustBePositive} = inf
-                options.maxIter{mustBeInteger, mustBePositive} = 1000
-                options.tol{mustBeNumeric, mustBePositive} = 1e-8
-                options.restart{mustBeInteger, mustBePositive} = 50
-                options.recordHash (1, 1) logical = false
-            end
-
-            obj.NnzTh = options.nnzTh;
-            obj.CondTh = options.condTh;
-            obj.RecordHash = options.recordHash;
-
-            %< Initialize options structure
-            obj.KrylovOpts = struct();
-            obj.KrylovOpts.maxIter = options.maxIter;
-            obj.KrylovOpts.tol = options.tol;
-            obj.KrylovOpts.restart = options.restart;
-
-            %< Initialize stateful properties
-            obj.Lhs = [];
-            obj.Rhs = [];
-            obj.Decomp = struct('type', 'none', 'data', [], 'isSpd', false);
-            obj.IsPrecomputed = false;
-            obj.LhsHash = [];
+        function obj=LinearSolver(method,varargin)
+            policy=mdemat.common.linalg.linearSolverPolicy(varargin{:});
+            if policy.method~="auto"&&policy.method~=method,error('mdemat:linalg:MethodIdentity','Controls cannot change a concrete method.');end
+            policy.method=method;obj.commitPolicy(policy);
         end
-
-        function obj = setLhs(obj, A)
-            % SETLhs Set the left-hand side matrix.
-            %
-            %   obj = setLhs(obj, A) stores the left-hand side matrix @a A
-            %   for repeated solves. Exact equality controls reuse. Hashing
-            %   is an optional diagnostic and is disabled by default.
-
-            arguments
-                obj mdemat.common.linalg.LinearSolver
-                A{mustBeNumeric, mustBeSquare(A)}
-            end
-
-            if ~isempty(obj.Lhs) && isequaln(obj.Lhs, A)
-                return;
-            end
-            newHash = [];
-            if obj.RecordHash, newHash = mdemat.tools.base.hash(A); end
-            
-            %< Update matrix and invalidate cached factorization
-            obj.Lhs = A;
-            obj.LhsHash = newHash;
-            obj.IsPrecomputed = false;
-            obj.Decomp = struct('type', 'none', 'data', [], 'isSpd', false);
+        function obj=setLhs(obj,A)
+            obj.assertIdle();obj.bindLhs(A);
         end
-
-        function obj = setRhs(obj, b)
-            % SETRhs Set the right-hand side vector.
-            %
-            %   obj = setRhs(obj, b) stores the right-hand side vector @a b
-            %   for solving.
-
-            arguments
-                obj mdemat.common.linalg.LinearSolver
-                b{mustBeNumeric}
-            end
-
-            obj.Rhs = b;
+        function obj=setRhs(obj,b)
+            obj.assertIdle();obj.bindRhs(b);
         end
-
-        function obj = precompute(obj)
-            % PRECOMPUTE Factorize the left-hand side matrix.
-            %
-            %   obj = precompute(obj) computes and caches the matrix
-            %   factorization for the stored left-hand side matrix.
-            %   Subsequent solves will use the cached factorization.
-
-            arguments
-                obj mdemat.common.linalg.LinearSolver
+        function policy=settings(obj),policy=obj.Policy;end
+        function obj=setOptions(obj,patch)
+            obj.assertIdle();validateattributes(patch,{'struct'},{'scalar'});candidate=obj.Policy;names=fieldnames(patch);
+            for k=1:numel(names)
+                if ~isfield(candidate,names{k}),error('mdemat:linalg:UnknownOption','Unknown linear option.');end
+                candidate.(names{k})=patch.(names{k});
             end
-
-            assert(all(~isempty(obj.Lhs), 'all'), 'mdemat:common:linalg:LinearSolver:InvalidState', ...
-                '%s', 'Left-hand side matrix must be set before precomputing.');
-
-            if obj.IsPrecomputed
-                return;
-            end
-
-            %< Compute factorization based on matrix properties
-            if nnz(obj.Lhs) <= obj.NnzTh
-                %< Use builtin factorization for small/dense matrices
-                obj.Decomp.data = decomposition(obj.Lhs);
-                obj.Decomp.type = 'auto';
-                obj.Decomp.isSpd = false;
-            else
-                %< Fast SPD check for large sparse matrices
-                obj.Decomp.isSpd = obj.isSpd(obj.Lhs);
-
-                %< Setup preconditioner for large sparse matrices
-                if issparse(obj.Lhs) && isfinite(obj.CondTh) && ...
-                        obj.estimateCondition(obj.Lhs) > obj.CondTh
-                    if obj.Decomp.isSpd
-                        obj.Decomp.data.L = ichol(obj.Lhs, struct('type', 'ict', 'droptol', 1e-6));
-                        obj.Decomp.type = 'ichol';
-                        obj.IsPrecomputed = true;
-                        return;
-                    end
-                    p = amd(obj.Lhs);
-                    Ap = obj.Lhs(p, p);
-                    opts = struct();
-                    opts.type = 'ilutp';
-                    opts.droptol = 1e-6;
-                    opts.milu = 'row';
-                    opts.udiag = 0;
-                    opts.thresh = 0.1;
-                    [L, U] = ilu(Ap, opts);
-                    obj.Decomp.data.L = L;
-                    obj.Decomp.data.U = U;
-                    obj.Decomp.data.p = p;
-                    obj.Decomp.type = 'ilu';
-                else
-                    obj.Decomp.type = 'none';
-                end
-            end
-
-            obj.IsPrecomputed = true;
+            candidate=mdemat.common.linalg.linearSolverPolicy(candidate);
+            if candidate.method~=obj.Method,error('mdemat:linalg:MethodIdentity','Construct a different concrete solver to change method.');end
+            obj.validateMethodOptions(candidate);
+            if isequaln(candidate,obj.Policy),return;end
+            hash=[];
+            if candidate.recordHash&&isnumeric(obj.Lhs)&&~isempty(obj.Lhs),hash=mdemat.utils.base.hash(obj.Lhs);end
+            obj.commitPolicy(candidate);obj.LhsHash=hash;obj.invalidate();
         end
-
-        function [x, stats] = solve(obj, options)
-            % SOLVE Solve linear system using adaptive method selection.
-            %
-            %   [x, stats] = solve(obj) solves the linear system using the cached
-            %   left-hand side matrix and right-hand side vector. Uses
-            %   cached factorization if available. Returns solution @a x and
-            %   statistics structure @a stats.
-            %
-            %   [x, stats] = solve(obj, b=b) solves using cached left-hand side
-            %   matrix and the provided right-hand side vector @a b.
-            %
-            %   [x, stats] = solve(obj, A=A, b=b) solves the linear system @a A * x
-            %   = @a b using automatic method selection.
-
-            arguments
-                obj mdemat.common.linalg.LinearSolver
-                options.A{mustBeNumeric, mustBeSquare} = []
-                options.b{mustBeNumeric} = []
-            end
-
-            if ~isempty(options.A)
-                obj.setLhs(options.A);
-            end
-
-            if ~isempty(options.b)
-                obj.setRhs(options.b);
-            end
-
-            if size(obj.Rhs, 1) ~= size(obj.Lhs, 1) || isempty(obj.Rhs)
-                error('mdemat:linalg:InvalidRhs', ...
-                    'Right-hand side must have one row per matrix row.');
-            end
-            if any(~isfinite(obj.Rhs(:))) || any(~isfinite(nonzeros(obj.Lhs)))
-                error('mdemat:linalg:NonfiniteSystem', 'System entries must be finite.');
-            end
-            if ~obj.IsPrecomputed
-                obj.precompute();
-            end
-
-            % Initialize statistics
-            stats = struct();
-            stats.matrixSize = size(obj.Lhs);
-            stats.matrixNnz = nnz(obj.Lhs);
-            stats.converged = true;
-
-            if nnz(obj.Lhs) <= obj.NnzTh
-                stats.method = 'direct';
-                [x, stats] = obj.direct(obj.Rhs, stats);
-            else
-                stats.method = 'iterative';
-                [x, stats] = obj.iterative(obj.Rhs, stats);
+        function obj=precompute(obj)
+            obj.assertIdle();obj.Running=true;guard=onCleanup(@()obj.endRun());
+            try
+                obj.prepareIfNeeded();
+            catch failure
+                obj.Status="FAILED";obj.Report=struct('converged',false, ...
+                    'Error',struct('Identifier',failure.identifier,'Message',failure.message));rethrow(failure);
             end
         end
     end
-
-    methods (Access = private)
-        function [x, stats] = direct(obj, b, stats)
-            % DIRECT Solve using cached factorization.
-            stats.decompositionType = obj.Decomp.type;
-            stats.iterations = 0;
-            stats.relativeResidual = 0;
-            stats.flag = 0;
-
-            switch obj.Decomp.type
-                case 'auto'
-                    x = obj.Decomp.data \ b;
-                    stats.solverType = 'decomposition';
-                otherwise
-                    x = obj.Lhs \ b;
-                    stats.solverType = 'backslash';
+    methods (Sealed)
+        function [x,stats]=solve(obj,options)
+            arguments
+                obj
+                options.A=[]
+                options.b=[]
+                options.failOnFailure (1,1) logical=true
             end
-            residual = norm(obj.Lhs * x - b, 'fro');
-            denominator = norm(b, 'fro');
-            if denominator > 0
-                residual = residual / denominator;
-            end
-            stats.relativeResidual = residual;
-            stats.converged = all(isfinite(x(:))) && residual <= max(obj.KrylovOpts.tol, 100 * eps);
-            stats.flag = double(~stats.converged);
-            if ~stats.converged
-                error('mdemat:linalg:ConvergenceFailed', ...
-                    'Direct solve failed its residual check (%g).', residual);
-            end
-        end
-
-        function [x, stats] = iterative(obj, b, stats)
-            % ITERATIVE Call iterative methods using cached matrix.
-            if size(b, 2) > 1
-                x = zeros(size(b), 'like', b);
-                reports = cell(1, size(b, 2));
-                for column = 1:size(b, 2)
-                    [x(:, column), reports{column}] = obj.iterative(b(:, column), stats);
+            obj.assertIdle();obj.Running=true;guard=onCleanup(@()obj.endRun());
+            obj.Solution=[];obj.Report=struct();obj.Status="RUNNING";
+            try
+                if ~isempty(options.A),obj.bindLhs(options.A);end
+                if ~isempty(options.b),obj.bindRhs(options.b);end
+                if ~obj.RhsBound||(~isa(obj,'mdemat.common.linalg.KrylovSolver')&&isempty(obj.Rhs))|| ...
+                        (isnumeric(obj.Lhs)&&size(obj.Rhs,1)~=size(obj.Lhs,1))
+                    error('mdemat:linalg:InvalidRhs','Right-hand sides must match the operator row count.');
                 end
-                stats.rhsReports = [reports{:}];
-                stats.converged = all([stats.rhsReports.converged]);
-                stats.flag = max([stats.rhsReports.flag]);
-                stats.relativeResidual = max([stats.rhsReports.relativeResidual]);
-                return;
-            end
-            A = obj.Lhs;
-            stats.isSpd = obj.Decomp.isSpd;
-            stats.preconditioner = obj.Decomp.type;
-
-            if obj.Decomp.isSpd
-                maxIter = obj.KrylovOpts.maxIter;
-                tol = obj.KrylovOpts.tol;
-                if strcmp(obj.Decomp.type, 'ichol')
-                    L = obj.Decomp.data.L;
-                    [x, f, rel, iter] = pcg(A, b, tol, maxIter, L, L');
-                else
-                    [x, f, rel, iter] = pcg(A, b, tol, maxIter);
+                obj.prepareIfNeeded();started=tic;
+                [x,stats]=obj.solveSystem(obj.Lhs,obj.Rhs,obj.Decomp);
+                if isnumeric(obj.Lhs),stats.matrixSize=size(obj.Lhs);stats.matrixNnz=nnz(obj.Lhs);
+                else,stats.matrixSize=[size(obj.Rhs,1),size(obj.Rhs,1)];stats.matrixNnz=NaN;end
+                stats.setupSeconds=obj.Decomp.setupSeconds;stats.solveSeconds=toc(started);
+                stats.preconditionerFailure=obj.Decomp.preconditionerFailure;
+                stats.selection=obj.SelectionReport;
+                obj.Solution=x;obj.Report=stats;
+                if stats.converged,obj.Status="CONVERGED";else,obj.Status="NOT_CONVERGED";end
+                if options.failOnFailure&&~stats.converged
+                    error('mdemat:linalg:ConvergenceFailed','Linear solve failed its true residual criterion (relative residual %g).',stats.relativeResidual);
                 end
-
-                stats.solverType = 'pcg';
-                stats.flag = f;
-                stats.relativeResidual = rel;
-                stats.iterations = iter;
-                stats.converged = (f == 0);
-
-                assert(all(f == 0, 'all'), 'mdemat:common:linalg:LinearSolver:ConvergenceFailed', ...
-                    ['PCG did not converge. ', ...
-                    'Flag: %d, Relative: %g, Iterations: %d'], f, rel, iter);
-                return;
+            catch failure
+                obj.Status="FAILED";obj.Report.converged=false;
+                obj.Report.Error=struct('Identifier',failure.identifier,'Message',failure.message);
+                rethrow(failure);
             end
-
-            maxIter = obj.KrylovOpts.maxIter;
-            restart = min(obj.KrylovOpts.restart, size(A, 1));
-            tol = obj.KrylovOpts.tol;
-
-            switch obj.Decomp.type
-                case 'ilu'
-                    L = obj.Decomp.data.L;
-                    U = obj.Decomp.data.U;
-                    p = obj.Decomp.data.p;
-                    Ap = A(p, p);
-                    bp = b(p, :);
-                    [xp, f, rel, iter] = gmres(Ap, bp, restart, tol, ...
-                        maxIter, L, U);
-                    x = zeros(size(b), 'like', xp);
-                    x(p, :) = xp;
-                    stats.solverType = 'gmres_ilu';
-                    stats.reordering = true;
-                otherwise
-                    [x, f, rel, iter] = gmres(A, b, restart, tol, maxIter);
-                    stats.solverType = 'gmres';
-                    stats.reordering = false;
-            end
-
-            stats.flag = f;
-            stats.relativeResidual = rel;
-            stats.iterations = iter;
-            stats.converged = (f == 0);
-            stats.restart = restart;
-            stats.tolerance = tol;
-            stats.maxIterations = maxIter;
-
-            assert(all(f == 0, 'all'), 'mdemat:common:linalg:LinearSolver:ConvergenceFailed', ...
-                ['GMRES did not converge. ', ...
-                'Flag: %d, Relative: %g, Iterations: %d'], f, rel, iter);
         end
-
     end
-
-    methods (Static, Access = private)
-        function tf = isDiagonal(A)
-            % ISDIAGONAL Check if matrix A is diagonal.
-            if issparse(A)
-                % Sparse case: only check positions of nonzeros
-                [i, j, ~] = find(A);
-                tf = all(i == j);
-            else
-                % Dense case: check off-diagonal elements directly
-                tf = all(A(~eye(size(A, 1))) == 0);
-            end
+    methods
+        function reset(obj)
+            obj.assertIdle();obj.Lhs=[];obj.Rhs=[];obj.LhsBound=false;obj.RhsBound=false;obj.LhsHash=[];obj.Solution=[];obj.Report=struct();obj.Status="READY";obj.invalidate();
         end
-
-        function tf = isSpd(A)
-            % ISSPD Fast heuristic SPD check for large sparse matrices.
-            if isempty(A) || ~issparse(A) || ~ishermitian(A)
-                tf = false;
-                return;
-            end
-
-            %< Check diagonal positivity (necessary condition)
-            d = diag(A);
-            if any(d <= 0)
-                tf = false;
-                return;
-            end
-
-            %< Check diagonal dominance (sufficient condition for SPD)
-            offDiagSums = sum(abs(A), 2) - abs(d);
-            if all(d > offDiagSums)
-                tf = true;
-                return;
-            end
-
-            %< Gershgorin circle test for positive eigenvalues
-            minEig = min(d - offDiagSums);
-            if minEig <= 0
-                tf = false;
-                return;
-            end
-
-            %< Heuristic: if matrix has reasonable condition and structure, assume SPD
-            %< This trades some accuracy for speed on large matrices
-            tf = true;
+        function value=identity(obj)
+            value=obj.methodIdentity();
         end
-
-        function kappa = estimateCondition(A)
-            % Built-in 1-norm estimator with caller RNG restored on failure too.
-            state = rng;
-            restore = onCleanup(@() rng(state));
-            kappa = condest(A);
+        function candidate=cloneConfiguration(obj)
+            obj.assertIdle();candidate=obj.createCopy();
+            if ~strcmp(class(candidate),class(obj))||~isequaln(candidate.identity(),obj.identity())
+                error('mdemat:linalg:CopyIdentity','A configuration copy must retain the exact method and parameters.');
+            end
+            candidate.reset();
         end
-
+        function record=descriptor(obj)
+            %DESCRIPTOR Numeric configuration only, never a live decomposition.
+            record=mdemat.common.linalg.describeSolver(obj);
+        end
+        function bindSelection(obj,selection)
+            %BINDSELECTION Factory-only descriptive record; no algorithm switch.
+            obj.assertIdle();obj.SelectionReport=selection;
+        end
     end
-end
-
-function mustBeSquare(A)
-if size(A, 1) ~= size(A, 2)
-    error('Matrix must be square');
-end
+    methods (Hidden,Sealed)
+        function workspace=captureWorkspace(obj)
+            % Local trusted runtime snapshot, not a persistent solver record.
+            % The actual owner reference deliberately prevents value-file IO.
+            obj.assertIdle();obj.Running=true;guard=onCleanup(@()obj.endRun()); %#ok<NASGU>
+            values=struct('Policy',obj.Policy,'Lhs',obj.Lhs,'Rhs',obj.Rhs, ...
+                'LhsBound',obj.LhsBound,'RhsBound',obj.RhsBound,'Decomp',obj.Decomp, ...
+                'IsPrecomputed',obj.IsPrecomputed,'LhsHash',obj.LhsHash, ...
+                'Solution',obj.Solution,'Report',obj.Report,'Status',obj.Status, ...
+                'SelectionReport',obj.SelectionReport);
+            workspace=struct('Format','mdemat.linearRuntimeWorkspace','Version',1, ...
+                'Owner',obj,'Class',class(obj),'Values',values,'Method',obj.captureMethodWorkspace());
+        end
+        function restoreWorkspace(obj,workspace)
+            % Roll back a failed composite numerical step on this exact owner.
+            obj.assertIdle();obj.Running=true;guard=onCleanup(@()obj.endRun()); %#ok<NASGU>
+            expected={'Format','Version','Owner','Class','Values','Method'};
+            if ~isstruct(workspace)||~isscalar(workspace)|| ...
+                    ~isequal(sort(fieldnames(workspace)),sort(expected(:)))|| ...
+                    ~strcmp(workspace.Format,'mdemat.linearRuntimeWorkspace')||workspace.Version~=1|| ...
+                    ~isa(workspace.Owner,'mdemat.common.linalg.LinearSolver')|| ...
+                    ~isscalar(workspace.Owner)||~isvalid(workspace.Owner)||workspace.Owner~=obj|| ...
+                    ~strcmp(workspace.Class,class(obj))
+                error('mdemat:linalg:RuntimeWorkspace','Use the locally captured workspace of this exact method instance.');
+            end
+            value=workspace.Values;
+            names={'Policy','Lhs','Rhs','LhsBound','RhsBound','Decomp','IsPrecomputed', ...
+                'LhsHash','Solution','Report','Status','SelectionReport'};
+            if ~isstruct(value)||~isscalar(value)||~isequal(sort(fieldnames(value)),sort(names(:)))
+                error('mdemat:linalg:RuntimeWorkspace','Incomplete numerical solver workspace.');
+            end
+            policy=mdemat.common.linalg.linearSolverPolicy(value.Policy);
+            if policy.method~=obj.Method||~islogical(value.LhsBound)||~isscalar(value.LhsBound)|| ...
+                    ~islogical(value.RhsBound)||~isscalar(value.RhsBound)|| ...
+                    ~islogical(value.IsPrecomputed)||~isscalar(value.IsPrecomputed)|| ...
+                    ~isstruct(value.Decomp)||~isscalar(value.Decomp)|| ...
+                    ~all(isfield(value.Decomp,{'type','data','isSpd'}))|| ...
+                    ~isstruct(value.Report)||~isscalar(value.Report)|| ...
+                    ~isstruct(value.SelectionReport)||~isscalar(value.SelectionReport)|| ...
+                    ~isstring(value.Status)||~isscalar(value.Status)|| ...
+                    ~ismember(value.Status,["READY","FAILED","CONVERGED","NOT_CONVERGED"])
+                error('mdemat:linalg:RuntimeWorkspace','Invalid method policy, lifecycle or cache metadata.');
+            end
+            if value.IsPrecomputed&&(~all(isfield(value.Decomp,{'setupSeconds','preconditionerFailure'}))|| ...
+                    ~isnumeric(value.Decomp.setupSeconds)||~isscalar(value.Decomp.setupSeconds)|| ...
+                    ~isreal(value.Decomp.setupSeconds)||~isfinite(value.Decomp.setupSeconds)||value.Decomp.setupSeconds<0)
+                error('mdemat:linalg:RuntimeWorkspace','A prepared cache requires its complete setup metadata.');
+            end
+            if isnumeric(value.Lhs)
+                if ~isfloat(value.Lhs)||~ismatrix(value.Lhs)||size(value.Lhs,1)~=size(value.Lhs,2)||~allfinite(value.Lhs)
+                    error('mdemat:linalg:RuntimeWorkspace','A captured numeric operator must be finite and square.');
+                end
+            elseif ~isa(value.Lhs,'function_handle')||~isscalar(value.Lhs)
+                error('mdemat:linalg:RuntimeWorkspace','Invalid captured operator action.');
+            end
+            if ~isfloat(value.Rhs)||~ismatrix(value.Rhs)||~allfinite(value.Rhs)|| ...
+                    ~isfloat(value.Solution)||~ismatrix(value.Solution)||~allfinite(value.Solution)|| ...
+                    value.LhsBound&&value.RhsBound&&isnumeric(value.Lhs)&&size(value.Rhs,1)~=size(value.Lhs,1)
+                error('mdemat:linalg:RuntimeWorkspace','Invalid captured numerical fields.');
+            end
+            obj.validateMethodOptions(policy);
+            before=obj.captureMethodWorkspace();
+            try
+                obj.restoreMethodWorkspace(workspace.Method);
+            catch failure
+                obj.restoreMethodWorkspace(before);rethrow(failure);
+            end
+            % All base assignments are validated before restoring derived caches.
+            obj.commitPolicy(policy);obj.Lhs=value.Lhs;obj.Rhs=value.Rhs;
+            obj.LhsBound=value.LhsBound;obj.RhsBound=value.RhsBound;
+            obj.Decomp=value.Decomp;obj.IsPrecomputed=value.IsPrecomputed;obj.LhsHash=value.LhsHash;
+            obj.Solution=value.Solution;obj.Report=value.Report;obj.Status=value.Status;
+            obj.SelectionReport=value.SelectionReport;
+        end
+    end
+    methods (Access=protected)
+        function workspace=captureMethodWorkspace(~),workspace=struct();end
+        function restoreMethodWorkspace(~,workspace)
+            if ~isstruct(workspace)||~isscalar(workspace)||~isempty(fieldnames(workspace))
+                error('mdemat:linalg:RuntimeWorkspace','A derived cache owner must implement its own runtime restore.');
+            end
+        end
+        function value=methodIdentity(obj)
+            value=struct('Class',class(obj),'Method',obj.Method,'Version',1,'Parameters',obj.Policy);
+        end
+        function candidate=createCopy(~) %#ok<STOUT>
+            error('mdemat:linalg:CopyIdentity','This concrete method must implement createCopy.');
+        end
+        function validateMethodOptions(~,~)
+        end
+        function cache=prepareOperator(~,~)
+            cache=struct('type','none','data',[],'isSpd',false,'setupSeconds',0,'preconditionerFailure','');
+        end
+        function cache=preparePreconditioner(obj,A)
+            cache=struct('type','none','data',[],'isSpd',false,'setupSeconds',0,'preconditionerFailure','');
+            if ~isnumeric(A),return;end
+            cache.isSpd=ishermitian(A)&&all(real(diag(A))>0)&&all(real(diag(A))>sum(abs(A),2)-abs(diag(A)));
+            strategy=obj.Preconditioner;
+            if strategy=="legacy"
+                strategy="none";
+                if issparse(A)&&isfinite(obj.CondTh)
+                    old=rng;guard=onCleanup(@()rng(old));if condest(A)>obj.CondTh,strategy="auto";end
+                end
+            end
+            if strategy=="auto"
+                strategy="none";
+                if issparse(A)
+                    if obj.Method=="pcg",strategy="ichol";else,strategy="ilu";end
+                end
+            end
+            try
+                if strategy=="ichol",cache.data=ichol(A,struct('type','ict','droptol',1e-4));cache.type='ichol';
+                elseif strategy=="ilu",[a,b]=ilu(A,struct('type','ilutp','droptol',1e-4));cache.data=struct('L',a,'U',b);cache.type='ilu';end
+            catch failure
+                cache.preconditionerFailure=[failure.identifier,': ',failure.message];cache.type='none';cache.data=[];
+            end
+        end
+        function policy=methodOptions(obj),policy=obj.Policy;end
+    end
+    methods (Abstract,Access=protected)
+        [x,stats]=solveSystem(obj,A,b,cache)
+    end
+    methods (Access=private)
+        function assertIdle(obj)
+            if obj.Running,error('mdemat:linalg:ReentrantSolve','An active linear solve cannot be reentered or changed.');end
+        end
+        function endRun(obj),obj.Running=false;end
+        function bindLhs(obj,A)
+            if isnumeric(A)
+                validateattributes(A,{'single','double'},{'square'});
+                if ~allfinite(A),error('mdemat:linalg:NonfiniteSystem','System entries must be finite.');end
+            elseif ~(isa(A,'function_handle')&&isscalar(A))
+                error('mdemat:linalg:InvalidOperator','Supply a square floating matrix or linear action.');
+            end
+            same=strcmp(class(obj.Lhs),class(A))&&isequaln(obj.Lhs,A);
+            if isnumeric(A),same=same&&issparse(obj.Lhs)==issparse(A)&&isreal(obj.Lhs)==isreal(A);end
+            if same&&obj.LhsBound,return;end
+            hash=[];if obj.RecordHash&&isnumeric(A),hash=mdemat.utils.base.hash(A);end
+            obj.Lhs=A;obj.LhsBound=true;obj.LhsHash=hash;obj.invalidate();
+        end
+        function bindRhs(obj,b)
+            if ~isfloat(b)||~ismatrix(b)||~allfinite(b),error('mdemat:linalg:NonfiniteSystem','Use finite floating RHS columns.');end
+            if obj.RhsBound&&strcmp(class(b),class(obj.Rhs))&&issparse(b)==issparse(obj.Rhs)&& ...
+                    isreal(b)==isreal(obj.Rhs)&&isequaln(b,obj.Rhs),return;end
+            obj.Rhs=b;obj.RhsBound=true;obj.clearPublished();
+        end
+        function prepareIfNeeded(obj)
+            if obj.IsPrecomputed,return;end
+            if ~obj.LhsBound||isempty(obj.Lhs)&&~isa(obj,'mdemat.common.linalg.KrylovSolver')
+                error('mdemat:common:linalg:LinearSolver:InvalidState','Set a nonempty operator first.');
+            end
+            started=tic;cache=obj.prepareOperator(obj.Lhs);cache.setupSeconds=toc(started);
+            obj.Decomp=cache;obj.IsPrecomputed=true;
+        end
+        function invalidate(obj)
+            obj.IsPrecomputed=false;obj.Decomp=struct('type','none','data',[],'isSpd',false);obj.clearPublished();
+        end
+        function clearPublished(obj)
+            obj.Solution=[];obj.Report=struct();
+            if ~obj.Running,obj.Status="READY";end
+        end
+        function commitPolicy(obj,p)
+            obj.Policy=p;obj.NnzTh=p.nnzTh;obj.CondTh=p.condTh;
+            obj.KrylovOpts=struct('maxIter',p.maxIter,'tol',p.tol,'restart',p.restart);
+            obj.RecordHash=p.recordHash;obj.Method=p.method;obj.Preconditioner=p.preconditioner;
+            obj.AbsoluteTolerance=p.absoluteTolerance;obj.LuPivotTolerance=p.luPivotTolerance;
+        end
+    end
 end

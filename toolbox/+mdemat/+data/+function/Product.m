@@ -20,7 +20,7 @@ classdef Product < mdemat.data.function.Function
     % See Also:
     %   mdemat.data.function.Function
 
-    properties
+    properties (SetAccess = private)
         Lhs % LHS function
         Rhs % RHSfunction
     end
@@ -35,8 +35,8 @@ classdef Product < mdemat.data.function.Function
             %   be broadcasting-compatible.
 
             arguments
-                lhs {mustBeA(lhs, "mdemat.data.function.Function")}
-                rhs {mustBeA(rhs, "mdemat.data.function.Function")}
+                lhs (1, 1) mdemat.data.function.Function
+                rhs (1, 1) mdemat.data.function.Function
             end
 
             assert(all(lhs.NDims == rhs.NDims, 'all'), ...
@@ -51,7 +51,11 @@ classdef Product < mdemat.data.function.Function
                 lhs.NCodims, rhs.NCodims);
 
             nDims = lhs.NDims;
-            nCodims = max(lhs.NCodims, rhs.NCodims);
+            if lhs.NCodims == 1
+                nCodims = rhs.NCodims;
+            else
+                nCodims = lhs.NCodims;
+            end
 
             obj@mdemat.data.function.Function(nDims=nDims, nCodims=nCodims);
             obj.Lhs = lhs;
@@ -94,20 +98,17 @@ classdef Product < mdemat.data.function.Function
                 np = size(X, 2);
                 dY = zeros(obj.NCodims, np);
 
-                indices = cell(1, nd);
-                for i = 1:nd
-                    indices{i} = 0:order(i);
+                % The Leibniz sum has prod(order+1) terms. Bound work
+                % before creating tensor grids, including exact integers.
+                count = 1;
+                for axis = 1:nd
+                    assert(order(axis) < 1e5 && count <= floor(1e5/(order(axis)+1)), ...
+                        'mdemat:data:function:Product:ExpansionTooLarge', ...
+                        'The explicit Leibniz expansion supports at most 100000 terms.');
+                    count = count*(order(axis)+1);
                 end
-
-                grids = cell(1, nd);
-                [grids{:}] = ndgrid(indices{:});
-
-                m = prod(cellfun(@numel, indices));
-                R1 = zeros(m, nd);
-
-                for i = 1:nd
-                    R1(:, i) = grids{i}(:);
-                end
+                R1 = mdemat.data.index.boxIndices(nd, order+1, maxBytes=64*1024^2)-1;
+                m = size(R1, 1);
 
                 R2 = repmat(order, m, 1) - R1;
 
@@ -122,6 +123,9 @@ classdef Product < mdemat.data.function.Function
                         end
                     end
 
+                    assert(isfinite(coeff), ...
+                        'mdemat:data:function:Product:ExpansionTooLarge', ...
+                        'A Leibniz coefficient exceeds the supported numeric range.');
                     if all(r1 == 0)
                         dF = obj.Lhs.eval(X);
                     else

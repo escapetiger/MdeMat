@@ -45,15 +45,15 @@ classdef TestBdfNonlinear < matlab.unittest.TestCase
                 integrator.reset();
                 value = [1; 2];
                 steps = 0;
-                while ~integrator.Timeline.IsExhausted
+                while ~integrator.IsFinished
                     integrator.setTimeStep(dt=0.02);
                     integrator.update(value);
                     value = integrator.step(M=mass, F=nonlinear);
                     integrator.advance();
                     steps = steps+1;
                     if steps == 7
-                        record = mdemat.common.ode.snapshotIntegrator(integrator);
-                        integrator = mdemat.common.ode.restoreIntegrator(record);
+                        record = mdemat.common.dae.structured.snapshotIntegrator(integrator);
+                        integrator = mdemat.common.dae.structured.restoreIntegrator(record);
                     end
                 end
                 testCase.verifyEqual(value, whole, 'AbsTol', 2e-12);
@@ -63,15 +63,15 @@ classdef TestBdfNonlinear < matlab.unittest.TestCase
     methods (Static, Access = private)
         function integrator = create(order, final)
             if order == 2
-                integrator = mdemat.common.ode.Bdf2Integrator(final);
+                integrator = mdemat.common.dae.structured.Bdf2Integrator(final);
             else
-                integrator = mdemat.common.ode.Bdf3Integrator(final);
+                integrator = mdemat.common.dae.structured.Bdf3Integrator(final);
             end
         end
         function value = advance(integrator, value, steps, varargin)
             integrator.reset();
-            dt = integrator.Timeline.Final/steps;
-            while ~integrator.Timeline.IsExhausted
+            dt = integrator.Time.Final/steps;
+            while ~integrator.IsFinished
                 integrator.setTimeStep(dt=dt);
                 integrator.update(value);
                 value = integrator.step(varargin{:});

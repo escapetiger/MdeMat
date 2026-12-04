@@ -1,0 +1,59 @@
+function report=verifyCommonCoreSession(root,outputFolder)
+%VERIFYCOMMONCORESESSION Run all tests while real caller objects remain loaded.
+%   The caller must start a fresh MATLAB process for this checkout. This
+%   verifier deliberately creates handles and caches before running the suite;
+%   no class/path reset is used to hide stale history or resource problems.
+arguments
+    root (1,1) string
+    outputFolder (1,1) string
+end
+originalPath=path;
+guard=onCleanup(@()path(originalPath));
+addpath(root);setupMdeMat();
+state=mdemat.custom.execution.State();state.setDof('U',[1;2]);alias=state;
+basis=mdemat.data.function.LegendreBasis(4);
+points=[-.2,.3];values=basis.eval(points);
+spectral=mdemat.common.spm.hermiteSpace(1,4,temperature=2);
+spectralValues=spectral.eval(points,eye(4));
+mesh=mdemat.data.mesh.Grid.uniform([0,1,0,1],[2,3]);
+space=mdemat.common.fem.Space(mesh,mdemat.common.fem.lagrangeElement('quadrilateral',2));
+coefficients=mdemat.common.fem.interpolateField(space,@(X)1+X(1,:,:).^2);
+form=mdemat.common.fem.MassForm(space);matrix=form.assemble();
+fdGrid=mdemat.data.mesh.Grid.uniform([0,1],8);fd=mdemat.common.fdm.LaplacianOperator(fdGrid);
+fdValues=fdGrid.Vertices{1}(:).^2;fdMatrix=fd.matrix();fdAction=fd.apply(fdValues);
+monitor=mdemat.utils.analyze.ProgressMonitor(struct('Level',0,'MemoryEnabled',false),clock=@()0);
+monitorBefore=monitor.snapshot();
+action=mdemat.common.fem.applyMass(space,space,coefficients);
+method=mdemat.common.dae.structured.BeIntegrator([0,.1]);
+method.setTimeStep(dt=.1);method.update(1);initialTime=method.Time;
+config=mdemat.utils.environment.Config();
+config=config.define('n',2,@(x)isnumeric(x)&&isscalar(x)&&x>0);
+pathBefore=path;
+[results,report]=executeToolboxTests(root,Suite='all', ...
+    OutputFile=fullfile(outputFolder,'warm-final-01.json'));
+assert(~isempty(results) && report.sessionWasWarm, ...
+    'mdemat:build:WarmSession','The full warm suite did not execute.');
+assert(isvalid(state) && state==alias && isequal(state.Dofs.U,[1;2]), ...
+    'mdemat:build:WarmState','Caller State identity or values changed.');
+assert(isvalid(basis) && isequal(basis.eval(points),values) && ...
+    isequal(spectral.eval(points,eye(4)),spectralValues), ...
+    'mdemat:build:WarmFunction','Caller function/space data changed.');
+assert(isvalid(space) && isequal(mdemat.common.fem.assembleMass(space),matrix) && ...
+    isequal(mdemat.common.fem.applyMass(space,space,coefficients),action) && ...
+    isequal(form.assemble(),matrix) && isequal(form.apply(coefficients),action), ...
+    'mdemat:build:WarmFem','Caller FEM forms or caches changed.');
+assert(isequal(method.Time,initialTime) && config.get('n')==2 && ...
+    strcmp(path,pathBefore) && abs(method.step(L=-1)-1/1.1)<1e-14, ...
+    'mdemat:build:WarmEnvironment','Caller history, Config or path changed.');
+assert(isequal(fd.matrix(),fdMatrix)&&isequal(fd.apply(fdValues),fdAction) && ...
+    isequaln(monitor.snapshot(),monitorBefore)&&monitor.IsFresh, ...
+    'mdemat:build:WarmMethod','Caller FDM/cache or monitor accepted state changed.');
+proof=struct('Status','PASS','HeldObjectsSurvived',true, ...
+    'NumericFunctionOwnershipSurvived',true,'ActualFdmAndFormCachesSurvived',true, ...
+    'ActualMonitorStateSurvived',true,'UnifiedSpaceAndFormsSurvived',true, ...
+    'NoClassResetRequested',true,'PathRestored',true, ...
+    'LoadedBeforeRun',{report.loadedMdeMatSources}, ...
+    'SourceIdentity',report.sourceIdentity, ...
+    'Scope','Full warm suite and independently held State/Function/SPM/FEM/ODE/Config plus actual Form/FDM/Monitor objects.');
+writeBuildEvidence(fullfile(outputFolder,'warm-binding-final-01.json'),proof);
+end

@@ -14,10 +14,10 @@ classdef TestPoissonInterface < matlab.unittest.TestCase
                     derivative = @(x) [2*x(1, :)+0.5; 4*x(2, :)-0.75];
                     force = -6;
                 end
-                problem = mdemat.solver.elliptic.poissonProblem(force, ...
+                problem = mdemat.application.elliptic.poissonProblem(force, ...
                     boundaryType="dirichlet", boundaryValue=exact);
                 for method = ["ldg", "pdg"]
-                    [solution, report] = mdemat.solver.elliptic.solvePoisson( ...
+                    [solution, report] = mdemat.application.elliptic.solvePoisson( ...
                         problem, space, method=method);
                     nodes = space.Element.Volume.Nodes;
                     testCase.verifyEqual(space.eval(nodes, solution.U), ...
@@ -33,14 +33,14 @@ classdef TestPoissonInterface < matlab.unittest.TestCase
 
         function nonuniformPeriodicSolutionHasThePhysicalGauge(testCase)
             mesh = mdemat.data.mesh.Grid({[0, 0.08, 0.31, 0.72, 1]});
-            element = mdemat.common.fem.BH1OrthotopeElement.nodal(1, 5);
-            space = mdemat.common.fem.FiniteElementSpace(mesh, element);
+            element = mdemat.common.fem.orthotopeExpansion(1, 4, representation="nodal");
+            space = mdemat.common.fem.Space(mesh, element);
             exact = @(x) x(1, :).^2.*(1-x(1, :)).^2-1/30;
             gradient = @(x) 2*x(1, :)-6*x(1, :).^2+4*x(1, :).^3;
-            problem = mdemat.solver.elliptic.poissonProblem( ...
+            problem = mdemat.application.elliptic.poissonProblem( ...
                 @(x) -2+12*x(1, :)-12*x(1, :).^2);
             for method = ["ldg", "pdg"]
-                [solution, report] = mdemat.solver.elliptic.solvePoisson( ...
+                [solution, report] = mdemat.application.elliptic.solvePoisson( ...
                     problem, space, method=method);
                 nodes = element.Volume.Nodes;
                 testCase.verifyEqual(space.eval(nodes, solution.U), ...
@@ -54,12 +54,12 @@ classdef TestPoissonInterface < matlab.unittest.TestCase
 
         function rejectsIncompatiblePeriodicDataAndUnknownProblemFields(testCase)
             space = TestPoissonInterface.space(1, 3, 3);
-            problem = mdemat.solver.elliptic.poissonProblem(1);
-            testCase.verifyError(@() mdemat.solver.elliptic.solvePoisson(problem, space), ...
+            problem = mdemat.application.elliptic.poissonProblem(1);
+            testCase.verifyError(@() mdemat.application.elliptic.solvePoisson(problem, space), ...
                 'mdemat:elliptic:IncompatiblePeriodicForce');
-            problem = mdemat.solver.elliptic.poissonProblem(0);
+            problem = mdemat.application.elliptic.poissonProblem(0);
             problem.Reference = @(x) 0;
-            testCase.verifyError(@() mdemat.solver.elliptic.solvePoisson(problem, space), ...
+            testCase.verifyError(@() mdemat.application.elliptic.solvePoisson(problem, space), ...
                 'mdemat:elliptic:InvalidProblem');
         end
 
@@ -79,11 +79,11 @@ classdef TestPoissonInterface < matlab.unittest.TestCase
                     force = @(x) 8*pi^2*sin(2*pi*x(1, :)).*sin(2*pi*x(2, :));
                     method = "pdg";
                 end
-                problem = mdemat.solver.elliptic.poissonProblem(force);
+                problem = mdemat.application.elliptic.poissonProblem(force);
                 for level = 1:3
                     space = TestPoissonInterface.space(nd, refinements(level), 3);
-                    solution = mdemat.solver.elliptic.solvePoisson(problem, space, method=method);
-                    rule = mdemat.common.quadrature.GaussLegendreRule(nd);
+                    solution = mdemat.application.elliptic.solvePoisson(problem, space, method=method);
+                    rule = mdemat.common.integrate.GaussLegendreRule(nd);
                     [nodes, weights] = rule.generate(space.Element.Geometry, 8*ones(1, nd));
                     determinants = space.Mesh.computeElementJacobianDeterminants();
                     if isscalar(determinants)
@@ -105,9 +105,9 @@ classdef TestPoissonInterface < matlab.unittest.TestCase
 
     methods (Static, Access = private)
         function result = space(nd, cells, order)
-            mesh = mdemat.data.mesh.UniformGrid(repmat([0, 1], 1, nd), cells*ones(1, nd));
-            element = mdemat.common.fem.BH1OrthotopeElement.nodal(nd, order);
-            result = mdemat.common.fem.FiniteElementSpace(mesh, element);
+            mesh = mdemat.data.mesh.Grid.uniform(repmat([0, 1], 1, nd), cells*ones(1, nd));
+            element = mdemat.common.fem.orthotopeExpansion(nd, order-1, representation="nodal");
+            result = mdemat.common.fem.Space(mesh, element);
         end
     end
 end

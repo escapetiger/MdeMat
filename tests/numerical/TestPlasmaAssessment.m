@@ -35,7 +35,7 @@ classdef TestPlasmaAssessment < matlab.unittest.TestCase
                     testCase.verifyEqual(sample.ComponentIds,1);
                     testCase.verifyEqual(sample.Comparison,'exact');
                     testCase.verifyTrue(contains(sample.ReferenceId,'truncated v='));
-                    report = mdemat.tools.analyze.weightedError( ...
+                    report = mdemat.utils.analyze.weightedError( ...
                         sample.Values,sample.Reference,sample.Weights);
                     testCase.verifyLessThan(report.L2,5e-13);
                 end
@@ -59,7 +59,7 @@ classdef TestPlasmaAssessment < matlab.unittest.TestCase
             expectedCoarse = exp(-V.^2/(2*coarseTemperature))/sqrt(2*pi*coarseTemperature);
             testCase.verifyEqual(sample.Values,expectedFine(:).','AbsTol',2e-13);
             testCase.verifyEqual(sample.Reference,expectedCoarse(:).','AbsTol',2e-13);
-            report = mdemat.tools.analyze.weightedError(sample.Values,sample.Reference,sample.Weights);
+            report = mdemat.utils.analyze.weightedError(sample.Values,sample.Reference,sample.Weights);
             % Independent continuous Gaussian-product integral on x in [0,2], v in [-1,1].
             a = fineTemperature;
             b = coarseTemperature;
@@ -116,13 +116,13 @@ classdef TestPlasmaAssessment < matlab.unittest.TestCase
 end
 
 function space = spatialSpace(vertices)
-space = mdemat.common.fem.FiniteElementSpace(mdemat.data.mesh.Grid({vertices}), ...
-    mdemat.common.fem.BH1OrthotopeElement.modal(1,3));
+space = mdemat.common.fem.Space(mdemat.data.mesh.Grid({vertices}), ...
+    mdemat.common.fem.orthotopeExpansion(1, 2));
 end
 
 function state = makeState(space,temperature,modes,ap)
-velocity = mdemat.common.fem.SpectralSpace( ...
-    mdemat.common.fem.L2OrthotopeElement.hermite(1,modes,T=temperature));
+velocity =  ...
+    mdemat.common.spm.hermiteSpace(1,modes,temperature=temperature);
 if ap
     state = mdemat.application.plasma.ApHermiteState(space,velocity);
     state.Coefs.sqrtRhoInf = space.fit(1);

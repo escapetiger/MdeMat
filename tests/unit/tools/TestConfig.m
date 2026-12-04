@@ -2,7 +2,7 @@ classdef TestConfig < matlab.unittest.TestCase
     % Independent configuration ownership, validation and failure contracts.
     methods (Test)
         function entriesRemainPairedAndUpdatesHaveValueSemantics(test)
-            original = mdemat.tools.environment.Config();
+            original = mdemat.utils.environment.Config();
             predicate = @(value) isnumeric(value) && isscalar(value) && value > 0;
             original = original.define('step', 1, predicate);
             changed = original.set('step', 2);
@@ -17,7 +17,7 @@ classdef TestConfig < matlab.unittest.TestCase
         end
 
         function defineRequiresExplicitOverride(test)
-            config = mdemat.tools.environment.Config();
+            config = mdemat.utils.environment.Config();
             config = config.define('value', 1);
             test.verifyError(@() config.define('value', 2), ...
                 'mdemat:tools:environment:Config:DuplicateKey');
@@ -34,7 +34,7 @@ classdef TestConfig < matlab.unittest.TestCase
         end
 
         function failedPatchDoesNotChangeAnEarlierKey(test)
-            config = mdemat.tools.environment.Config();
+            config = mdemat.utils.environment.Config();
             config = config.define('first', 1);
             config = config.define('positive', 2, @(value) isscalar(value) && value > 0);
             test.verifyError(@() config.update(struct('first', 99, 'positive', -1)), ...
@@ -46,7 +46,7 @@ classdef TestConfig < matlab.unittest.TestCase
         end
 
         function deferredDefaultsAreCheckedByOperation(test)
-            config = mdemat.tools.environment.Config();
+            config = mdemat.utils.environment.Config();
             config = config.define('initial', [], @(value) isa(value, 'function_handle'));
             config = config.define('step', [], @(value) isempty(value) || ...
                 (isnumeric(value) && isscalar(value) && value > 0));
@@ -61,7 +61,7 @@ classdef TestConfig < matlab.unittest.TestCase
 
         function predicatesAreCalledOnceAndHaveOneExplicitProtocol(test)
             calls = 0;
-            config = mdemat.tools.environment.Config();
+            config = mdemat.utils.environment.Config();
             config = config.define('value', 0, @predicate);
             test.verifyEqual(calls, 0);
             config = config.set('value', 1);
@@ -78,7 +78,7 @@ classdef TestConfig < matlab.unittest.TestCase
         end
 
         function originalValidatorExceptionRemainsAvailable(test)
-            config = mdemat.tools.environment.Config();
+            config = mdemat.utils.environment.Config();
             config = config.define('value', 1, @failingPredicate);
             try
                 config.set('value', 2);
@@ -92,8 +92,8 @@ classdef TestConfig < matlab.unittest.TestCase
         end
 
         function containedHandlesRemainSharedWithoutSharingTheMap(test)
-            timer = mdemat.tools.analyze.Timer(verbose=false);
-            first = mdemat.tools.environment.Config();
+            timer = mdemat.utils.analyze.Timer(verbose=false);
+            first = mdemat.utils.environment.Config();
             first = first.define('observer', timer);
             second = first;
             observer = second.get('observer');

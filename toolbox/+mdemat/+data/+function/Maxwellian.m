@@ -1,39 +1,18 @@
 classdef Maxwellian < mdemat.data.function.Function
-    % MAXWELLIAN Shifted Maxwell-Boltzmann distribution function.
-    %
-    %   Maxwellian represents a shifted Maxwell-Boltzmann distribution:
-    %
-    %   \f[
-    %     f(x;y,T) = (1/(2*pi*T)^{d/2}) exp(-|x-y|^2/(2*T))
-    %   \f]
-    %
-    %   where \f$T\f$ is the temperature, \f$y\f$ is the center point, and
-    %   \f$d\f$ is the dimension. This represents a Gaussian distribution
-    %   centered at point \f$y\f$ with covariance matrix \f$TI\f$.
-    %
-    % See Also:
-    %   mdemat.data.function.Function
-
-    properties
-        Temperature % Temperature
-        Center % Center point (nDims x 1 vector)
+    %MAXWELLIAN Normal density with mean Center and covariance Temperature*I.
+    %   f(x) = exp(-d/2*(log(2*pi)+log(T)) - |(x-Center)/sqrt(T)|^2/2).
+    %   Log normalization avoids overflow of the intermediate product 2*pi*T.
+    properties (SetAccess = private)
+        Temperature
+        Center
     end
-
     methods
         function obj = Maxwellian(nDims, options)
-            % MAXWELLIAN Constructor for the Maxwellian class.
-            %
-            %   obj = Maxwellian(nDims, options) creates a
-            %   Maxwellian in nDims dimensions with the specified
-            %   temperature and center point.
-
             arguments
-                nDims(1, 1) {mustBePositive, mustBeInteger}
-                options.temperature(1, 1) {mustBeNumeric, mustBeReal, mustBeFinite, ...
-                    mustBePositive} = 1
-                options.center(:, 1) {mustBeNumeric, mustBeReal, mustBeFinite} = zeros(nDims, 1)
+                nDims (1, 1) double {mustBeFinite, mustBePositive, mustBeInteger}
+                options.temperature (1, 1) double {mustBeReal, mustBeFinite, mustBePositive} = 1
+                options.center (:, 1) {mustBeNumeric, mustBeFloat, mustBeReal, mustBeFinite} = zeros(nDims, 1)
             end
-
             assert(numel(options.center) == nDims, 'MdeMat:Maxwellian:InvalidCenter', ...
                 'The center must contain one coordinate per dimension.');
             obj@mdemat.data.function.Function(nDims=nDims, nCodims=1);
@@ -41,34 +20,37 @@ classdef Maxwellian < mdemat.data.function.Function
             obj.Center = options.center;
         end
     end
-
     methods (Access = protected)
-        function Y = evalImpl(obj, X)
-            % EVALIMPL Implementation of Maxwellian evaluation.
-
-            nd = obj.NDims;
-            T = obj.Temperature;
-            C = obj.Center;
-            Y = exp(-sum(((X - C)).^2, 1)./(2*T)) ./ (sqrt(2 * pi * T).^(nd));
+        function values = evalImpl(obj, points)
+            [~, logValues] = obj.normalizedPoints(points);
+            values = exp(logValues);
         end
-
-        function dY = diffImpl(obj, X, order)
-            % DIFFIMPL Implementation of Maxwellian derivative.
-            %
-            %   For first derivatives:
-            %   \f[
-            %     \frac{\partial{f}}{\partial{x_i}} = -\frac{x_i-y_i}{T} \cdot f(x)
-            %   \f]
-            %   Higher derivatives are not implemented.
-
-            assert(sum(order) == 1 && all(order == fix(order)), ...
-                'MdeMat:Maxwellian:UnsupportedDerivative', ...
-                'High-order derivatives are not supported.');
-
-            T = obj.Temperature;
-            Y = obj.evalImpl(X);
-            dX = X - obj.Center;
-            dY = -dX(find(order > 0, 1), :) / T .* Y;
+        function values = diffImpl(obj, points, order)
+            assert(sum(order) == 1, 'MdeMat:Maxwellian:UnsupportedDerivative', ...
+                'Only first partial derivatives are supported.');
+            [standard, logValues] = obj.normalizedPoints(points);
+            coordinate = standard(find(order, 1), :);
+            logMagnitude = logValues + log(abs(coordinate)) - 0.5*log(obj.Temperature);
+            values = -sign(coordinate).*exp(logMagnitude);
+            values(isinf(logValues) & logValues < 0) = 0;
+        end
+    end
+    methods (Access = private)
+        function [standard, logValues] = normalizedPoints(obj, points)
+            assert(isreal(points) && all(isfinite(points(:))), ...
+                'MdeMat:Maxwellian:InvalidPoints', 'Maxwellian points must be finite and real.');
+            scale = sqrt(obj.Temperature);
+            difference = points-obj.Center;
+            standard = difference/scale;
+            % Subtraction may overflow even when the standardized distance
+            % is representable. Preserve accurate near-center subtraction.
+            overflow = isinf(difference);
+            if any(overflow, 'all') && scale > 1
+                divided = points/scale - obj.Center/scale;
+                standard(overflow) = divided(overflow);
+            end
+            logValues = -0.5*obj.NDims*(log(2*pi)+log(obj.Temperature)) ...
+                - 0.5*sum(standard.^2, 1);
         end
     end
 end

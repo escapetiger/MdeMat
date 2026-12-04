@@ -4,9 +4,9 @@ classdef TestRetainedControllers < matlab.unittest.TestCase
         function steadyRunRecoversValueAndFlux(testCase)
             space = TestRetainedControllers.space(3, false);
             exact = @(x) 1+x(1, :)+x(1, :).^2;
-            scheme = mdemat.solver.elliptic.LdgScheme(config=struct( ...
+            scheme = mdemat.application.elliptic.LdgScheme(config=struct( ...
                 'bc', exact, 'force', @(x) -2+0*x(1, :)));
-            state = scheme.run(mdemat.common.fem.SpatialState(space));
+            state = scheme.run(mdemat.custom.execution.SpatialState(space));
             nodes = space.Element.Volume.Nodes;
             testCase.verifyEqual(space.eval(nodes, state.Dofs.U), ...
                 space.feval(exact, nodes), 'AbsTol', 3e-11);
@@ -25,9 +25,9 @@ classdef TestRetainedControllers < matlab.unittest.TestCase
                 if hasReference
                     config.exact = struct('U', exact);
                 end
-                scheme = mdemat.solver.elliptic.PdgScheme(config=config);
+                scheme = mdemat.application.elliptic.PdgScheme(config=config);
                 scheme.setObservation('analysis',struct('PointsPerDimension',7,'NLevels',2));
-                [state, tables] = scheme.converge(mdemat.common.fem.SpatialState( ...
+                [state, tables] = scheme.converge(mdemat.custom.execution.SpatialState( ...
                     TestRetainedControllers.space(2, false)));
                 testCase.verifyGreaterThan(state.XDisc.NMeshElements, 2);
                 testCase.verifyGreaterThan(tables.U1.L2_Error(1), 0);
@@ -47,15 +47,15 @@ classdef TestRetainedControllers < matlab.unittest.TestCase
                     'bc', @(x, ~, t) 2+x(1, :)+t, 'tFinal', 0.03, ...
                     'dt', 0.01, 'tOdeIntName', 'ssprk3');
                 if semiLagrangian
-                    scheme = mdemat.solver.hyperbolic.SldgScheme(config=config);
+                    scheme = mdemat.application.hyperbolic.SldgScheme(config=config);
                 else
-                    scheme = mdemat.solver.hyperbolic.UwdgScheme(config=config);
+                    scheme = mdemat.application.hyperbolic.UwdgScheme(config=config);
                 end
-                state = scheme.run(mdemat.common.fem.SpatialState(space));
+                state = scheme.run(mdemat.custom.execution.SpatialState(space));
                 nodes = space.Element.Volume.Nodes;
                 testCase.verifyEqual(space.eval(nodes, state.Dofs.U), ...
                     space.feval(@(x) 2+x(1, :)+0.03, nodes), 'AbsTol', 5e-11);
-                testCase.verifyEqual(scheme.TDisc.Timeline.Now, 0.03, 'AbsTol', eps);
+                testCase.verifyEqual(scheme.TDisc.Time.Now, 0.03, 'AbsTol', eps);
             end
         end
 
@@ -67,16 +67,16 @@ classdef TestRetainedControllers < matlab.unittest.TestCase
             config = struct('diffusion', 1, 'ic', initial, ...
                 'bc', @(x, ~, t) exact(x, t), ...
                 'tFinal', 0.002, 'dt', 0.0005, 'tOdeIntName', 'sdirk2');
-            scheme = mdemat.solver.parabolic.LdgScheme(config=config);
-            state = scheme.run(mdemat.common.fem.SpatialState(space));
+            scheme = mdemat.application.parabolic.LdgScheme(config=config);
+            state = scheme.run(mdemat.custom.execution.SpatialState(space));
             nodes = space.Element.Volume.Nodes;
             testCase.verifyEqual(space.eval(nodes, state.Dofs.U), ...
                 space.feval(@(x) exact(x, 0.002), nodes), 'AbsTol', 2e-4);
         end
 
         function disabledConvergenceReturnsWithoutSolving(testCase)
-            state = mdemat.common.fem.SpatialState(TestRetainedControllers.space(1, false));
-            scheme = mdemat.solver.elliptic.PdgScheme();
+            state = mdemat.custom.execution.SpatialState(TestRetainedControllers.space(1, false));
+            scheme = mdemat.application.elliptic.PdgScheme();
             [unchanged, result] = scheme.converge(state);
             testCase.verifyTrue(unchanged == state);
             testCase.verifyEmpty(result);
@@ -84,8 +84,8 @@ classdef TestRetainedControllers < matlab.unittest.TestCase
         end
 
         function emptySelectedComponentsDisableConvergence(testCase)
-            state = mdemat.common.fem.SpatialState(TestRetainedControllers.space(1,false));
-            scheme = mdemat.solver.elliptic.PdgScheme();
+            state = mdemat.custom.execution.SpatialState(TestRetainedControllers.space(1,false));
+            scheme = mdemat.application.elliptic.PdgScheme();
             scheme.setObservation('analysis',struct('PointsPerDimension',3, ...
                 'Components',struct('U',[])));
             [unchanged,result] = scheme.converge(state);
@@ -97,11 +97,11 @@ classdef TestRetainedControllers < matlab.unittest.TestCase
 
         function modelAdaptedExactReferencesDoNotAddAnInterlevelSolve(testCase)
             spatial = TestRetainedControllers.space(3,false);
-            velocity = mdemat.common.fem.SumSpace( ...
-                mdemat.common.fem.SpectralSpace( ...
-                mdemat.common.fem.L2SphereElement.modal(1,1,reduction='topology')), ...
-                mdemat.common.fem.SpectralSpace( ...
-                mdemat.common.fem.L2SphereElement.nodal(1,2,reduction='topology')));
+            velocity = mdemat.custom.kinetic.WeightedSumSpace( ...
+                 ...
+                mdemat.common.spm.angularSpace(1,1,reduction='topology'), ...
+                 ...
+                mdemat.custom.kinetic.angularSamples(1,2,reduction='topology'));
             config = struct('nDims',1,'nu',1,'nv',2,'E',0.5, ...
                 'vDimReduction','topology','ic',1, ...
                 'exact',@(x,v,varargin) ones(1,size(x,2)), ...
@@ -118,14 +118,10 @@ classdef TestRetainedControllers < matlab.unittest.TestCase
     end
 
     methods (Static, Access = private)
-        function space = space(cells, semiLagrangian)
-            mesh = mdemat.data.mesh.UniformGrid([0, 1], cells);
-            if semiLagrangian
-                element = mdemat.common.fem.BH1SLOrthotopeElement.nodal(1, 3);
-            else
-                element = mdemat.common.fem.BH1OrthotopeElement.nodal(1, 3);
-            end
-            space = mdemat.common.fem.FiniteElementSpace(mesh, element);
+        function space = space(cells, ~)
+            mesh = mdemat.data.mesh.Grid.uniform([0, 1], cells);
+            element = mdemat.common.fem.orthotopeExpansion(1, 2, representation="nodal");
+            space = mdemat.common.fem.Space(mesh, element);
         end
     end
 end

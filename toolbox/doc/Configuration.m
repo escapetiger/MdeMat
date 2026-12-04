@@ -1,9 +1,116 @@
-%% Configuration and foundational tools
+%% Public example options and personal presets
+% Each example has one set of typed named options. Its adjacent
+% <entry>.options.json supplies default data, read by CLI and GUI alike.
+% There is no public research.config/research.study record. Resolve:
+%
+%   adjacent defaults < personal configFile < explicit named options
+%
+% Missing fields inherit. Explicit values remain explicit even when equal to
+% a default; [] overrides a file value only where that declaration permits
+% empty data. Resolve independent controls before deriving geometry, initial
+% conditions, forcing, exact solutions or the internal Scheme configuration.
+%
+%   root = mdemat.utils.environment.toolboxRoot();
+%   addpath(fullfile(root,'examples','parabolic'));
+%   file = string(tempname) + ".json";
+%   preset = struct('method',"h1",'degree',2,'resolution',24, ...
+%       'finalTime',.2,'dt',.01);
+%   mdemat.application.experiment.writeOptions(file,preset);
+%   result = heatExample(configFile=file,method="fdm",degree=[]);
+%   provenance = result.Details.Options;
+%
+% FDM above overrides the file's H1, even though it equals the source default.
+% The explicit empty degree clears the incompatible FEM setting. Unknown
+% keys, invalid types/shapes and known incompatible combinations fail before
+% computation; the actual mathematical owner validates further constraints.
+% dt/CFL is owner-specific: conservation-law CFL proposals are capped by dt;
+% legacy MolScheme uses a supplied dt in preference to its CFL estimate.
+%
+% A configFile is a plain JSON object, or an OPTION-only .txt/.cfg file:
+%
+%   OPTION=method="h1"
+%   OPTION=degree=2
+%   OPTION=finalTime=0.2
+%
+% Text data uses the restricted readConfig literal/arithmetic parser. JSON
+% does not evaluate MATLAB expressions. Public presets cannot contain path
+% directives, callbacks, class constructors, validators or nested file loads.
+% The file must not exceed 1 MiB. Native CLI method/observer objects remain
+% available where explicitly declared, and are not serialized as presets.
+%
+% File-supplied outputDirectory/outputFile/inputDir/outputDir/referenceFile
+% paths are relative to that file. Explicit relative paths use the caller's
+% cwd. configFile resolves from the caller's cwd and records a canonical path.
+% Details.Options records entry/default/file SHA-256, source defaults,
+% effective options, explicit/file keys and origins. The numerical owner may
+% additionally record a mathematically necessary automatic choice there.
+%
+% Use writeOptions/formatOptionsJSON for supported structured data instead
+% of flattening rectangular cells or encoding positive infinity as null:
+%
+%   preset = struct();
+%   preset.operatorA = {"","right";"left",""};
+%   text = mdemat.application.experiment.formatOptionsJSON(preset);
+%
+% The exact JSON string "Inf" denotes positive infinity only for a numeric
+% declaration that allows that limit, such as collisionless tau0Levels.
+% NaN, negative infinity and executable objects are not JSON preset values.
+%
+%% Concrete problem and workflow selection
+% Choose an equation, spatial dimension and study type, then its workflow. The selected
+% workflow owns its options/defaults and is the actual saved/run entrypoint.
+% Spatial method and time integrator are algorithm options within that
+% workflow; changing a method does not create another problem card.
+% Boundaries and initial/source data are inputs within the same equation.
+% Steady elliptic workflows have no dt/finalTime/observation-time controls.
+% Evolution examples use plotInterval for 0, Delta t, ..., T (including T),
+% or plotTimes for explicit nodes; nonempty values are mutually exclusive.
+% Both empty select continuous preview. Observation does not alter time steps.
+% Common short help is inherited from parameterInfo; owner text states
+% genuinely different units, interval or basis/count conventions.
+%
+%% Workbench inheritance and export
+% Typed grouped controls inherit file/default values until edited;
+% edits and dedicated controls update the same explicit option record.
+% Saved default JSON and personal-file edits refresh while idle; Refresh
+% source applies them immediately. Explicit equal-default values and [] stay
+% unchanged. Default-data updates do not require restarting algorithm classes.
+% Incompatible source changes remain visible conflicts. Active source/default
+% changes request safe-boundary cancellation. Personal-file identity is bound
+% at queue/invocation; after invocation the file values are frozen, and later
+% file edits require review before the next run instead of replacing them.
+%
+%   app = mdemat.experiments();
+%   app.selectExample("heatExample");
+%   app.enterExperiment();
+%   app.setParameters(struct('configFile',file));
+%   explicit = app.parameters(); % does not materialize inherited defaults
+%   request = mdemat.application.experiment.validateRequest( ...
+%       "heatExample",explicit);
+%   effective = request.EffectiveParameters;
+%
+% Export options/app.exportOptions writes a reusable plain data preset:
+% reviewed file values plus explicit options, excluding configFile and GUI
+% execution settings. Output/reference destinations become absolute. Save
+% session/app.saveConfiguration stores the selected example, explicit values,
+% personal-file path, threads and display settings for Load session. It does
+% not embed the personal file. Neither export resumes a solver checkpoint.
+%
+% All runs use ordinary numerical options. For bounded experiments, choose
+% actual mesh sizes, time steps, horizons and scan vectors explicitly. plot
+% and outputDirectory control rendering and persistence independently. There
+% is no execution switch that silently overrides numerical inputs.
+%
+%% Model Config and foundational tools
+% Public example options are converted to the existing model-owned Config.
+% Config/Scheme retain their native API and accepted-state/checkpoint contracts;
+% model authors do not need a second configuration abstraction.
+%
 % Config is a value map. Every declared key owns a Value/Validator pair;
 % updates must be assigned back. The predicate is read-only and returns one
 % logical scalar. No validator is represented by [].
 %
-%   cfg = mdemat.tools.environment.Config();
+%   cfg = mdemat.utils.environment.Config();
 %   validStep = @(x) isempty(x) || (isnumeric(x) && isscalar(x) && x > 0);
 %   cfg = cfg.define("dt", [], validStep);
 %   cfg = cfg.set("dt", 0.01);
@@ -15,7 +122,7 @@
 % before returning a changed Config. Copying Config isolates entry changes;
 % embedded handles retain normal MATLAB shallow sharing.
 %
-%   [patch, info] = mdemat.tools.environment.readConfig(configFile);
+%   [patch, info] = mdemat.utils.environment.readConfig(configFile);
 %   cfg = cfg.update(patch); % every patch key must already be declared
 %
 % readConfig does not execute MATLAB, register predicates or change path/cwd.
@@ -24,6 +131,8 @@
 % arithmetic array entries containing spaces. Duplicate OPTION keys fail.
 % MATLABPATH/SUBDIRS are source-relative descriptions in info.Paths, separate
 % from values. info.File and info.Lines provide source diagnostics.
+% This low-level reader can describe paths; public example configFile rejects
+% nonempty path directives instead of applying them to the MATLAB process.
 %
 %% Scheme ownership
 % Schemes compose Config. Known inputs use the model owner's predicate even
@@ -31,10 +140,10 @@
 % scalar struct supplies values for registered keys; an explicit Config may
 % declare additional extension keys. Derived/resource names remain reserved.
 %
-%   cfg = mdemat.tools.environment.Config();
+%   cfg = mdemat.utils.environment.Config();
 %   cfg = cfg.define("tFinal", 1);
 %   cfg = cfg.define("experimentId", "trialA");
-%   scheme = mdemat.internal.execution.OdeScheme(config=cfg);
+%   scheme = mdemat.custom.execution.OdeScheme(config=cfg);
 %
 % Construction freezes numerical bindings alongside the selected method.
 % Later numerical changes require a new Scheme. Partial instances may keep
@@ -51,7 +160,7 @@
 % Timer is the only timing handle. Records/find/snapshot return ordinary
 % values: edits and later intervals do not change an earlier snapshot.
 %
-%   timer = mdemat.tools.analyze.Timer(verbose=false);
+%   timer = mdemat.utils.analyze.Timer(verbose=false);
 %   [~, interval] = timer.start(record="solve");
 %   guard = onCleanup(@() timer.cancel(interval));
 %   % Perform the operation here.
@@ -65,7 +174,7 @@
 % in seconds. Reset clears durations and cancels active work with a warning.
 %
 %% Numerical identities and environment
-% tools.base.hash uses the class, shape, sparse/complex flags and little-endian
+% utils.base.hash uses the class, shape, sparse/complex flags and little-endian
 % numeric bytes. Sparse entries include uint64 row/column coordinates in find
 % order; real bytes precede imaginary bytes. This is exact representation
 % identity, including signed zeros and NaN payloads, not numerical closeness.

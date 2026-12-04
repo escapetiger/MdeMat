@@ -36,7 +36,7 @@ classdef TestGraphRendering < matlab.unittest.TestCase
             h = plot(separable(4, 3), axes=ax, projectionDims=[2, 4], showEdges=false);
             test.verifyEqual(numel(h.Vertices.XData), 9);
         end
-        function meshMethodIsInheritedAndPreservesGeometry(test)
+        function meshMethodPreservesGeometry(test)
             f = figure('Visible', 'off'); other = figure('Visible', 'off');
             guard = onCleanup(@() delete([f, other])); ax = axes(f);
             for nd = 1:3
@@ -55,16 +55,15 @@ classdef TestGraphRendering < matlab.unittest.TestCase
                     if nd >= 2, test.verifyEqual(h.Elements.Vertices, original); end
                 end
             end
-            mesh.Elements = [1, 2, 3, 4, 1];
-            test.verifyError(@() plot(mesh, axes=ax), ...
-                'mdemat:data:mesh:PolytopalMesh:UnsupportedTopology');
+            test.verifyError(@() mdemat.data.mesh.Triangulation(mesh.Vertices,[1,2,3,4,1]), ...
+                'mdemat:data:mesh:Triangulation:InvalidElements');
         end
         function highDimensionalMeshProjectionPreservesPrincipalScales(test)
             f = figure('Visible', 'off'); guard = onCleanup(@() delete(f)); ax = axes(f);
             vertices = [zeros(1, 4); eye(4)];
             mesh = mdemat.data.mesh.Triangulation(vertices, 1:5);
             test.verifyWarning(@() plot(mesh, axes=ax), ...
-                'mdemat:data:mesh:PolytopalMesh:DimensionReduction');
+                'mdemat:data:mesh:Triangulation:DimensionReduction');
             points = findall(ax, 'Type', 'scatter');
             projected = [points.XData(:), points.YData(:), points.ZData(:)];
             scales = svd(vertices - mean(vertices, 1));

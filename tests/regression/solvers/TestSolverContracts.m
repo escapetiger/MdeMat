@@ -3,8 +3,8 @@ classdef TestSolverContracts < matlab.unittest.TestCase
     methods (Test)
         function poissonPreservesEveryGradientComponent(testCase)
             space = TestSolverContracts.makeSpace(2);
-            state = mdemat.common.fem.SpatialState(space);
-            scheme = mdemat.solver.elliptic.LdgScheme(config=struct( ...
+            state = mdemat.custom.execution.SpatialState(space);
+            scheme = mdemat.application.elliptic.LdgScheme(config=struct( ...
                 'bc', @(x) zeros(1, size(x,2))));
             ng = space.NGlobalDofs;
             expected = [(1:ng).', 10+(1:ng).', -20-(1:ng).'];
@@ -16,8 +16,8 @@ classdef TestSolverContracts < matlab.unittest.TestCase
         end
 
         function poissonNeedsNoReferenceSolution(testCase)
-            ldg = mdemat.solver.elliptic.LdgScheme();
-            pdg = mdemat.solver.elliptic.PdgScheme();
+            ldg = mdemat.application.elliptic.LdgScheme();
+            pdg = mdemat.application.elliptic.PdgScheme();
             testCase.verifyTrue(all(structfun(@isempty, ldg.Observation.Analysis.Exacts)));
             testCase.verifyTrue(all(structfun(@isempty, pdg.Observation.Analysis.Exacts)));
             testCase.verifyEmpty(ldg.Observers.timer);
@@ -34,8 +34,8 @@ classdef TestSolverContracts < matlab.unittest.TestCase
             gradient = @(x) [2*x(1, :)+3; 4*x(2, :)-4];
             config = struct('bc', solution, ...
                 'force', @(x) -6*ones(1, size(x, 2)));
-            ldg = mdemat.solver.elliptic.LdgScheme(config=config);
-            state = mdemat.common.fem.SpatialState(space);
+            ldg = mdemat.application.elliptic.LdgScheme(config=config);
+            state = mdemat.custom.execution.SpatialState(space);
             ldg.initialize(state);
             ldg.step(state);
             nodes = space.Element.Volume.Nodes;
@@ -45,8 +45,8 @@ classdef TestSolverContracts < matlab.unittest.TestCase
             testCase.verifyEqual(space.eval(nodes, state.Dofs.Q), ...
                 space.feval(gradient, nodes), 'AbsTol', 2e-10);
 
-            pdg = mdemat.solver.elliptic.PdgScheme(config=config);
-            primal = mdemat.common.fem.SpatialState(space);
+            pdg = mdemat.application.elliptic.PdgScheme(config=config);
+            primal = mdemat.custom.execution.SpatialState(space);
             pdg.initialize(primal);
             pdg.step(primal);
             testCase.verifyEqual(primal.Dofs.U, state.Dofs.U, 'AbsTol', 2e-10);
@@ -54,15 +54,15 @@ classdef TestSolverContracts < matlab.unittest.TestCase
 
         function periodicPoissonUsesPhysicalMeanOnNonuniformMesh(testCase)
             mesh = mdemat.data.mesh.Grid({[0, 0.1, 0.35, 0.8, 1]});
-            element = mdemat.common.fem.BH1OrthotopeElement.nodal(1, 5);
-            space = mdemat.common.fem.FiniteElementSpace(mesh, element);
+            element = mdemat.common.fem.orthotopeExpansion(1, 4, representation="nodal");
+            space = mdemat.common.fem.Space(mesh, element);
             % u and u_x match at both ends, and integral(u)=0 exactly.
             solution = @(x) x(1, :).^2.*(1-x(1, :)).^2-1/30;
             gradient = @(x) 2*x(1, :)-6*x(1, :).^2+4*x(1, :).^3;
             config = struct('force', @(x) -2+12*x(1, :)-12*x(1, :).^2);
             nodes = element.Volume.Nodes;
-            state = mdemat.common.fem.SpatialState(space);
-            ldg = mdemat.solver.elliptic.LdgScheme(config=config);
+            state = mdemat.custom.execution.SpatialState(space);
+            ldg = mdemat.application.elliptic.LdgScheme(config=config);
             ldg.initialize(state);
             ldg.step(state);
             values = space.eval(nodes, state.Dofs.U);
@@ -75,8 +75,8 @@ classdef TestSolverContracts < matlab.unittest.TestCase
             determinants = mesh.computeElementJacobianDeterminants();
             testCase.verifyEqual(integrals*determinants(:), 0, ...
                 'AbsTol', 1e-12);
-            pdg = mdemat.solver.elliptic.PdgScheme(config=config);
-            primal = mdemat.common.fem.SpatialState(space);
+            pdg = mdemat.application.elliptic.PdgScheme(config=config);
+            primal = mdemat.custom.execution.SpatialState(space);
             pdg.initialize(primal);
             pdg.step(primal);
             testCase.verifyEqual(primal.Dofs.U, state.Dofs.U, 'AbsTol', 2e-10);
@@ -85,25 +85,24 @@ classdef TestSolverContracts < matlab.unittest.TestCase
         function observationHistoryUsesTimeIntervalAndPackedOffsets(testCase)
             space = TestSolverContracts.makeSpace(1);
             ng = space.NGlobalDofs;
-            probe = MolHistoryProbe(config=struct('dt', 0.1));
+            probe = MolHistoryProbe(config=struct('dt', 0.1, 'tFinal', 1));
             probe.TDisc = HistoryIntegratorProbe();
-            probe.TDisc.Timeline.Now = 0.1;
-            probe.TDisc.Timeline.Next = 0.2;
-            probe.TDisc.Timeline.Count = 2;
+            probe.TDisc.setClock(0.1, 0.2, 2);
             recent = repmat([11, 21, 22], ng, 1);
             older = repmat([12, 31, 32], ng, 1);
-            probe.TDisc.U0 = {recent(:), older(:); ...
-                -recent(:), -older(:)};
+            probe.TDisc.setHistory({recent(:),older(:);-recent(:),-older(:)});
             probe.setObservation('plot', struct('Components', struct('B', 2)));
             dofs = struct('A', zeros(ng, 1), 'B', zeros(ng, 2));
-            [values, count] = probe.history(space, dofs);
+            layout = mdemat.data.index.blockLayout({'A', 'B'}, {[ng, 1], [ng, 2]});
+            [values, count] = probe.history(space, dofs, layout=layout);
             testCase.verifyEqual(count, 2);
             testCase.verifyFalse(isfield(values{1}, 'A'));
             testCase.verifyEqual(values{1}.B, recent(:, 2:end));
             testCase.verifyEqual(values{2}.B, older(:, 2:end));
 
-            probe.TDisc.Timeline.Next = probe.TDisc.Timeline.Now;
-            [values, count] = probe.history(space, dofs);
+            probe.TDisc.setClock(0.1, 0.1, 2);
+            layout = mdemat.data.index.blockLayout({'A', 'B'}, {[ng, 1], [ng, 2]});
+            [values, count] = probe.history(space, dofs, layout=layout);
             testCase.verifyEmpty(values);
             testCase.verifyEqual(count, 0);
         end
@@ -137,15 +136,15 @@ classdef TestSolverContracts < matlab.unittest.TestCase
             state.setDof('G', reshape(1:(ng*nv), ng, nv));
             state.VDisc.setRhsWeight((1:nv).'/10);
             x = state.XDisc.Element.Volume.Nodes;
-            v = state.VDisc.Rhs.Element.Volume.Nodes;
+            v = state.VDisc.Rhs.Projection.Nodes;
             spatialValues = state.XDisc.eval(x, state.Dofs.G);
-            basis = state.VDisc.Rhs.Element.Approximator.Basis.eval(v);
+            basis = state.VDisc.Rhs.Basis.eval(v);
             expected = (spatialValues .* state.VDisc.RhsWeight.') * basis;
             testCase.verifyEqual(state.distribution(x, v), expected, ...
                 'AbsTol', 1e-12);
             % A stale reconstructed cache must not change the physical density.
             state.Dofs.F = zeros(size(state.Dofs.G));
-            weights = state.VDisc.Rhs.Element.Volume.Weights;
+            weights = state.VDisc.Rhs.Projection.Weights;
             testCase.verifyEqual(state.density(x), expected * weights(:), ...
                 'AbsTol', 1e-12);
         end
@@ -156,7 +155,7 @@ classdef TestSolverContracts < matlab.unittest.TestCase
             initial = @(x, v) 1+x(1, :)+v(1, :).^2;
             state.Dofs.G = state.microFit(initial);
             nodes = state.XDisc.Element.Volume.Nodes;
-            velocity = state.VDisc.Rhs.Element.Volume.Nodes;
+            velocity = state.VDisc.Rhs.Projection.Nodes;
             points = state.XDisc.Mesh.collocate(nodes);
             expected = 1+points(1, :).'+velocity(1, :).^2;
             testCase.verifyEqual(state.distribution(nodes, velocity), ...
@@ -170,13 +169,12 @@ classdef TestSolverContracts < matlab.unittest.TestCase
             state.Dofs.G = ones(ng, nv);
             state.kineticReconstruct();
             current = state.Dofs;
-            probe = MolHistoryProbe(config=struct('dt', 0.1));
+            probe = MolHistoryProbe(config=struct('dt', 0.1, 'tFinal', 1));
             probe.TDisc = HistoryIntegratorProbe();
-            probe.TDisc.Timeline.Now = 0.1;
-            probe.TDisc.Timeline.Next = 0.2;
-            probe.TDisc.Timeline.Count = 1;
+            probe.TDisc.setClock(0.1, 0.2, 1);
             historical = 3*ones(ng, nv);
-            probe.TDisc.U0{1, 1} = historical(:);
+            savedHistory=probe.TDisc.U0;savedHistory{1,1}=historical(:);
+            probe.TDisc.setHistory(savedHistory);
             [history, count] = probe.history(state.XDisc, state.Dofs, ...
                 reconstruct=@(packed) state.historyDofs(packed));
             testCase.verifyEqual(count, 1);
@@ -186,7 +184,7 @@ classdef TestSolverContracts < matlab.unittest.TestCase
         end
 
         function stateCoefficientsAcceptEvaluationCallbacks(testCase)
-            state = mdemat.data.variable.State();
+            state = mdemat.custom.execution.State();
             callback = @(x) x.^2;
             state.setCoefficient('source', callback);
             testCase.verifyEqual(state.Coefs.source(3), 9);
@@ -197,16 +195,18 @@ classdef TestSolverContracts < matlab.unittest.TestCase
 
     methods (Static, Access = private)
         function space = makeSpace(dimensions)
-            mesh = mdemat.data.mesh.UniformGrid(repmat([0, 1], 1, dimensions), ...
+            mesh = mdemat.data.mesh.Grid.uniform(repmat([0, 1], 1, dimensions), ...
                 2*ones(1, dimensions));
-            element = mdemat.common.fem.BH1OrthotopeElement.nodal(dimensions, 3);
-            space = mdemat.common.fem.FiniteElementSpace(mesh, element);
+            element = mdemat.common.fem.orthotopeExpansion(dimensions, 2, representation="nodal");
+            space = mdemat.common.fem.Space(mesh, element);
         end
 
         function state = makeMicroState()
             xSpace = TestSolverContracts.makeSpace(1);
-            velocity = mdemat.common.fem.SpectralSpace(xSpace.Element);
-            vSpace = mdemat.common.fem.SumSpace([], velocity);
+            element=xSpace.Element;
+            velocity=mdemat.common.spm.SpectralSpace(element.Basis,element.Geometry, ...
+                struct('Kind','Lebesgue'),element.Volume,mass=element.Mass,design=element.Design,representation=element.RepresentationType);
+            vSpace = mdemat.custom.kinetic.WeightedSumSpace([], velocity);
             state = mdemat.application.radiation.MacroMicroState(xSpace, vSpace);
         end
     end

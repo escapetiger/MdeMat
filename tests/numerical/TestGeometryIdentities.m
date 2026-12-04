@@ -1,28 +1,28 @@
 classdef TestGeometryIdentities < matlab.unittest.TestCase
     methods (Test)
         function planeOffsetAndNormalScaling(testCase)
-            intersector = mdemat.common.geometry.SegmentByPlaneIntersector(2);
+            intersector = @mdemat.common.geometry.intersectSegmentPlane;
             start = [0, 0; 0, 1];
             finish = [3, 4; 0, 1];
             normals = [1, 3; 0, 0];
             offsets = [-1, -6];
-            [points, found] = intersector.intersect(start, finish, normals, offsets);
+            [points, found] = intersector(start, finish, normals, offsets);
             testCase.verifyTrue(all(found));
             testCase.verifyEqual(points, [1, 2; 0, 1], 'AbsTol', 2e-14);
-            [scaled, found] = intersector.intersect(start, finish, ...
+            [scaled, found] = intersector(start, finish, ...
                 1e-5*normals, 1e-5*offsets);
             testCase.verifyTrue(all(found));
             testCase.verifyEqual(scaled, points, 'AbsTol', 2e-14);
         end
 
         function sharedEndpointDoesNotHideCollinearOverlap(testCase)
-            intersector = mdemat.common.geometry.SegmentBySegmentIntersector(2);
+            intersector = @mdemat.common.geometry.intersectSegments;
             for pair = {[0, 1; 0, 0], [1, 2; 0, 0]}
-                testCase.verifyError(@() intersector.intersect( ...
+                testCase.verifyError(@() intersector( ...
                     [0; 0], [2; 0], pair{1}(:, 1), pair{1}(:, 2)), ...
                     'mdemat:common:geometry:SegmentBySegmentIntersector:CollinearOverlap');
             end
-            [points, found] = intersector.intersect([0; 0], [1; 0], [2; 0], [1; 0]);
+            [points, found] = intersector([0; 0], [1; 0], [2; 0], [1; 0]);
             testCase.verifyTrue(found);
             testCase.verifyEqual(points, [1; 0]);
         end
@@ -40,7 +40,7 @@ classdef TestGeometryIdentities < matlab.unittest.TestCase
                 testCase.verifyEqual(jacobians(:, :, element)*inverses(:, :, element), ...
                     eye(2), 'AbsTol', 2e-14);
             end
-            fine = mesh.refine(2);
+            fine = mdemat.common.geometry.refineMesh(mesh, 2);
             testCase.verifyEqual(sum(fine.computeElementJacobianDeterminants()), ...
                 sum(determinants), 'AbsTol', 3e-14);
             for invalid = {{[0, 1, 1]}, {[1, 0]}, {[0, NaN]}, {0}}

@@ -5,9 +5,9 @@ classdef TestQuadratureIdentities < matlab.unittest.TestCase
             b = 5;
             geometry = mdemat.data.geometry.Orthotope([a, b]);
             for count = 1:7
-                rules = {mdemat.common.quadrature.GaussLegendreRule(1), ...
-                    mdemat.common.quadrature.GaussLobattoRule(1), ...
-                    mdemat.common.quadrature.ClosedNewtonCotesRule(1)};
+                rules = {mdemat.common.integrate.GaussLegendreRule(1), ...
+                    mdemat.common.integrate.GaussLobattoRule(1), ...
+                    mdemat.common.integrate.ClosedNewtonCotesRule(1)};
                 exactness = [2*count-1, max(1, 2*count-3), count-mod(count+1, 2)];
                 for family = 1:3
                     [points, weights] = rules{family}.generate(geometry, count);
@@ -23,10 +23,10 @@ classdef TestQuadratureIdentities < matlab.unittest.TestCase
 
         function ambientVolumeAndFaceMeasureAreDistinct(testCase)
             face = mdemat.data.geometry.Orthotope([2, 2, -1, 3]);
-            rules = {mdemat.common.quadrature.GaussLegendreRule(2), ...
-                mdemat.common.quadrature.GaussLobattoRule(2), ...
-                mdemat.common.quadrature.ClosedNewtonCotesRule(2), ...
-                mdemat.common.quadrature.PeriodicTrapezoidalRule(2)};
+            rules = {mdemat.common.integrate.GaussLegendreRule(2), ...
+                mdemat.common.integrate.GaussLobattoRule(2), ...
+                mdemat.common.integrate.ClosedNewtonCotesRule(2), ...
+                mdemat.common.integrate.PeriodicTrapezoidalRule(2)};
             for family = 1:numel(rules)
                 [~, volumeWeights] = rules{family}.generate(face, [4, 5]);
                 testCase.verifyEqual(sum(volumeWeights), 0);
@@ -37,7 +37,7 @@ classdef TestQuadratureIdentities < matlab.unittest.TestCase
         end
 
         function standardGaussianMoments(testCase)
-            rule = mdemat.common.quadrature.GaussHermiteRule(1);
+            rule = mdemat.common.integrate.GaussHermiteRule(1);
             [points, weights] = rule.generate(mdemat.data.geometry.Orthotope([-Inf, Inf]), 6);
             for degree = 0:11
                 if mod(degree, 2) == 0
@@ -53,7 +53,7 @@ classdef TestQuadratureIdentities < matlab.unittest.TestCase
         function periodicModesIntegrateToZero(testCase)
             a = 0.3;
             b = 4.1;
-            rule = mdemat.common.quadrature.PeriodicTrapezoidalRule(1);
+            rule = mdemat.common.integrate.PeriodicTrapezoidalRule(1);
             [points, weights] = rule.generate(mdemat.data.geometry.Orthotope([a, b]), 16);
             for frequency = 1:15
                 values = exp(2i*pi*frequency*(points-a)/(b-a));
@@ -64,7 +64,7 @@ classdef TestQuadratureIdentities < matlab.unittest.TestCase
         function sphericalPhysicalMomentsInAllSupportedDimensions(testCase)
             radius = 1.7;
             pointSphere = mdemat.data.geometry.Sphere(2, radius);
-            [points, weights] = mdemat.common.quadrature.GaussTrapezoidalRule(1).generate( ...
+            [points, weights] = mdemat.common.integrate.GaussTrapezoidalRule(1).generate( ...
                 pointSphere, 2);
             testCase.verifyEqual(points, 2+[-radius, radius], 'AbsTol', 1e-14);
             testCase.verifyEqual(sum(weights), 2);
@@ -72,7 +72,7 @@ classdef TestQuadratureIdentities < matlab.unittest.TestCase
                 center = (1:dimension)/3;
                 sphere = mdemat.data.geometry.Sphere(center, radius);
                 counts = [repmat(6, 1, dimension-2), 16];
-                rule = mdemat.common.quadrature.GaussTrapezoidalRule(dimension);
+                rule = mdemat.common.integrate.GaussTrapezoidalRule(dimension);
                 [points, weights] = rule.generate(sphere, counts);
                 area = 2*pi^(dimension/2)/gamma(dimension/2)*radius^(dimension-1);
                 centered = points-center(:);
@@ -87,8 +87,8 @@ classdef TestQuadratureIdentities < matlab.unittest.TestCase
         function monteCarloCosineCoordinatesPreserveTheAzimuth(testCase)
             for dimension = 2:4
                 sphere = mdemat.data.geometry.Sphere(ones(1, dimension), 1.3);
-                car = mdemat.common.quadrature.MonteCarloSphereRule(dimension, seed=17);
-                cosine = mdemat.common.quadrature.MonteCarloSphereRule( ...
+                car = mdemat.common.integrate.MonteCarloSphereRule(dimension, seed=17);
+                cosine = mdemat.common.integrate.MonteCarloSphereRule( ...
                     dimension, seed=17, coord='cossph');
                 [cartesian, ~] = car.generate(sphere, 31);
                 [angles, ~] = cosine.generate(sphere, 31);

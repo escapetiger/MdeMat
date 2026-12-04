@@ -18,21 +18,35 @@ work = tempname;
 stage = fullfile(work, 'MdeMat');
 mkdir(stage);
 originalPath = path;
-cleanup = onCleanup(@() cleanStage(work, originalPath)); %#ok<NASGU>
+cleanup = onCleanup(@() cleanStage(work, originalPath));
 source = fullfile(root, 'toolbox');
 allowedRoots = {'+mdemat', 'resources', 'doc', 'examples'};
 extensions = {'.m', '.mat', '.json', '.csv', '.txt', '.md', '.xml', '.html', '.css', '.png'};
+nativeSource=fullfile('+mdemat','+common','+fdm','private','stencilApplyMex.c');
+nativeBinary=fullfile('+mdemat','+common','+fdm','private',['stencilApplyMex.',mexext]);
+nativeStamp=fullfile('+mdemat','+common','+fdm','private','stencilApplyMex.mexbuild.json');
+hasNative=isfile(fullfile(source,nativeBinary));
+if hasNative
+    stamp=jsondecode(fileread(fullfile(source,nativeStamp)));
+    assert(strcmp(stamp.SourceSHA256,fileSHA256(fullfile(source,nativeSource))) && ...
+        strcmp(stamp.BinarySHA256,fileSHA256(fullfile(source,nativeBinary))) && ...
+        strcmp(stamp.Extension,mexext), ...
+        'mdemat:build:StaleNativeKernel','Rebuild the native kernel after changing its source or binary.');
+end
 files = dir(fullfile(source, '**', '*'));
 relative = strings(0, 1);
 for index = 1:numel(files)
     if files(index).isdir, continue; end
     absolute = fullfile(files(index).folder, files(index).name);
     name = erase(absolute, [source, filesep]);
+    if strcmp(name,nativeStamp) && ~hasNative,continue;end
     tokens = strsplit(name, filesep);
     [~, stem, extension] = fileparts(name);
     forbidden = any(ismember(tokens, {'docs', 'tests', '+tests', '.git', ...
-        'benchmarks', 'buildUtilities', 'outputs', 'release', 'legacy'}));
-    if ~ismember(tokens{1}, allowedRoots) || ~ismember(lower(extension), extensions) || ...
+        'benchmarks', 'buildUtilities', 'outputs', 'release', 'legacy', ...
+        '__pycache__', 'node_modules', '.pytest_cache'}));
+    native=strcmp(name,nativeSource)||strcmp(name,nativeBinary);
+    if ~ismember(tokens{1}, allowedRoots) || ~(ismember(lower(extension), extensions)||native) || ...
             forbidden || startsWith(stem, 'Test')
         error('mdemat:build:ForbiddenPayload', 'Unreviewed toolbox payload: %s.', name);
     end
@@ -55,7 +69,7 @@ for index = 1:numel(required)
         error('mdemat:build:OpaqueResource', 'Resource %s is not portable value data.', required{index});
     end
 end
-if ~isfolder(fullfile(stage, '+mdemat', '+internal', '+lebedev'))
+if ~isfile(fullfile(stage, '+mdemat', '+common', '+integrate', 'private', 'ld_by_order.m'))
     error('mdemat:build:VendorMissing', 'The licensed Lebedev runtime source is missing.');
 end
 copyInto(fullfile(root, 'LICENSE'), fullfile(stage, 'LICENSE'));
@@ -97,13 +111,17 @@ end
 dependencyReview = struct('CoreProduct', 'MATLAB', ...
     'OptionalSourceProduct', 'Symbolic Math Toolbox: explicit common.symbolic features only', ...
     'BundledMeshGenerator', 'DistMesh 1.2: MIT, pure MATLAB, scoped example path', ...
+    'DefaultGuiRuntime', 'MATLAB native UI, binary MAT IPC and one reusable dedicated MATLAB; no Python/PCT dependency', ...
+    'OptionalTensorBackends', 'Native HT/TT record helpers only; explicit external backend, source excluded', ...
     'CachedSourceAliases', aliases, ...
     'Availability', 'Static discovery is not evidence of license availability');
 manifest = struct('schemaVersion', 1, 'name', metadata.name, 'version', metadata.version, ...
     'identifier', metadata.identifier, 'files', sort(relative), ...
     'dependencyProducts', products, 'dependencyFiles', dependencies, ...
     'optionalCapabilities', {{'Symbolic Math Toolbox: symbolic inputs/generation only', ...
-    'DistMesh 1.2: included source and license; loaded explicitly by geometry example'}}, ...
+    'Optional FDM MEX: reviewed editable C source and host binary when built; MATLAB fallback remains available', ...
+    'DistMesh 1.2: included source and license; loaded explicitly by geometry example', ...
+    'Native HT/TT records: explicit backend required; vendor source is checkout-only'}}, ...
     'dependencyReview', dependencyReview, ...
     'platformEvidence', 'Windows MATLAB R2025b; other platforms unverified');
 writeBuildEvidence(fullfile(stage, 'manifest.json'), manifest);
@@ -113,7 +131,7 @@ opts.ToolboxName = metadata.name;
 opts.ToolboxVersion = metadata.version;
 opts.AuthorName = metadata.author;
 opts.Summary = metadata.summary;
-opts.Description = 'Numerical methods, DG PDE solvers and kinetic applications; see GettingStarted.';
+opts.Description = 'Numerical methods, PDE solvers, kinetic applications and a native MATLAB experiment GUI; see GettingStarted.';
 opts.MinimumMatlabRelease = metadata.minimumRelease;
 opts.SupportedPlatforms = struct('Win64', true, 'Glnxa64', false, ...
     'Maci64', false, 'MatlabOnline', false);
@@ -125,7 +143,7 @@ matlab.addons.toolbox.packageToolbox(opts);
 report = struct('artifact', output, 'release', version('-release'), ...
     'artifactSHA256', fileSHA256(output), 'manifest', manifest, ...
     'payloadFiles', numel(relative), 'packaged', isfile(output));
-writeBuildEvidence(fullfile(outputFolder, 'package-report.json'), report);
+writeBuildEvidence(fullfile(outputFolder, "package-report-"+metadata.version+".json"), report);
 end
 
 function [paths, aliases] = portableDependencies(files, stage, root, payload)
@@ -172,7 +190,7 @@ end
 function hash = fileSHA256(filename)
 stream = fopen(filename, 'rb');
 if stream < 0, error('mdemat:build:ArtifactRead', 'Cannot read the packaged artifact.'); end
-guard = onCleanup(@() fclose(stream)); %#ok<NASGU>
+guard = onCleanup(@() fclose(stream));
 digest = java.security.MessageDigest.getInstance('SHA-256');
 information = dir(filename);
 remaining = information.bytes;

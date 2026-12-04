@@ -1,207 +1,130 @@
-classdef Function < handle
-    % FUNCTION Base class for all functions from Euclidean space to
-    % Euclidean space.
-    %
-    %   Function represents a mathematical mapping from \f$R^n\f$ to
-    %   \f$R^m\f$, which can be evaluated at specified points. This class
-    %   defines the interface for all function types in the system.
+classdef (Abstract) Function < handle
+    %FUNCTION Mapping with explicit component and sampling axes.
+    %   For f:R^d->C^m, X is d-by-sampling-shape and eval(X) is
+    %   m-by-sampling-shape. diff(X,alpha) uses a nonnegative integer
+    %   multi-index; alpha=0 returns eval(X). Structural dimensions are
+    %   fixed by the concrete constructor. Empty batches are valid.
 
-    properties
-        NDims % Number of dimensions of input space
-        NCodims % Number of dimensions of output space
-    end
-
-    properties (Dependent)
-        IsWellDefined % True if both NDims and NCodims are positive
+    properties (SetAccess = protected)
+        NDims % Input dimension d
+        NCodims % Output dimension m (not mathematical codimension)
     end
 
     methods
         function obj = Function(options)
-            % FUNCTION Constructor for the abstract Function class.
-            %
-            %   obj = Function() creates a Function with default dimensions
-            %   (both nDims and nCodims are 0).
-            %
-            %   obj = Function(nDims=nDims, nCodims=nCodims) creates a
-            %   Function with specified input dimension @a nDims and output
-            %   dimension @a nCodims.
-
             arguments
-                options.nDims (1,1) {mustBeInteger} = 0
-                options.nCodims (1,1) {mustBeInteger} = 0
+                options.nDims (1, 1) double {mustBeFinite, mustBeInteger, mustBePositive}
+                options.nCodims (1, 1) double {mustBeFinite, mustBeInteger, mustBeNonnegative}
             end
-
+            assert(options.nDims <= flintmax && options.nCodims <= flintmax, ...
+                'mdemat:data:function:Function:InvalidInput', ...
+                'Dimensions must be exactly representable integers.');
             obj.NDims = options.nDims;
             obj.NCodims = options.nCodims;
         end
 
-        function Y = eval(obj, X)
-            % EVAL Evaluate the function at specified points.
-            %
-            %   Y = eval(obj, X) evaluates the function at the points
-            %   specified in @a X. The input @a X should have NDims rows, and
-            %   the output @a Y will have NCodims rows.
-
+        function values = eval(obj, points)
+            %EVAL Evaluate while preserving every sampling axis.
             arguments
                 obj mdemat.data.function.Function
-                X {mustBeNumeric}
+                points {mustBeNumeric}
             end
-
-            assert(all(obj.IsWellDefined, 'all'), 'mdemat:data:function:Function:NotWellDefined', ...
-                '%s', 'Function is not well-defined.');
-
-            nd = obj.NDims;
-            assert(all(size(X, 1) == nd, 'all'), 'mdemat:data:function:Function:InvalidInput', ...
-                '%s', 'Input dimension mismatch.');
-
-            nx = size(X);
-            X = reshape(X, nd, []);
-            Y = obj.evalImpl(X);
-
-            nc = obj.NCodims;
-            assert(all(size(Y, 1) == nc, 'all'), 'mdemat:data:function:Function:InvalidOutput', ...
-                '%s', 'Output dimension mismatch.');
-
-            if length(nx) > 2, Y = reshape(Y, [nc, nx(2:end)]); end
-        end
-
-        function dY = diff(obj, X, order)
-            % DIFF Compute the derivative of specified order at
-            % given points.
-            %
-            %   dY = diff(obj, X, order) computes the derivative
-            %   of order specified by the vector @a order at the points @a
-            %   X. The derivative order vector @a order specifies the
-            %   partial derivative order for each input dimension.
-
-            arguments
-                obj mdemat.data.function.Function
-                X {mustBeNumeric}
-                order {mustBeVector, mustBeNonnegative}
-            end
-
-            assert(all(obj.IsWellDefined, 'all'), ...
-                'mdemat:data:function:Function:NotWellDefined', '%s', 'Function is not well-defined.');
-
-            nd = obj.NDims;
-            isValidOrder = length(order) == nd && sum(order) > 0;
-            assert(all(isValidOrder, 'all'), 'mdemat:data:function:Function:InvalidInput', ...
-                '%s', 'Bad derivative order.');
-
-            assert(all(size(X, 1) == nd, 'all'), 'mdemat:data:function:Function:InvalidInput', ...
-                '%s', 'Input dimension mismatch.');
-
-            nx = size(X);
-            X = reshape(X, nd, []);
-            dY = obj.diffImpl(X, order);
-
-            nc = obj.NCodims;
-            assert(all(size(dY, 1) == nc, 'all'), 'mdemat:data:function:Function:InvalidOutput', ...
-                '%s', 'Output dimension mismatch.');
-
-            if length(nx) > 2
-                dY = reshape(dY, [nc, nx(2:end)]);
-            end
-        end
-
-        function J = jacobian(obj, X)
-            % JACOBIAN Compute the Jacobian matrix at specified points.
-            %
-            %   J = jacobian(obj, X) computes the Jacobian matrix of the
-            %   function at the specified points. For a function from
-            %   \f$R^n\f$ to \f$R^m\f$, the Jacobian is an \f$m\times n\f$
-            %   matrix of first partial derivatives.
-
-            arguments
-                obj mdemat.data.function.Function
-                X {mustBeNumeric}
-            end
-
-            assert(all(obj.IsWellDefined, 'all'), 'mdemat:data:function:Function:NotWellDefined', ...
-                '%s', 'Function is not well-defined.');
-
-            nd = obj.NDims;
-            assert(all(size(X, 1) == nd, 'all'), 'mdemat:data:function:Function:InvalidInput', ...
-                '%s', 'Input dimension mismatch.');
-
-            nx = size(X);
-            X = reshape(X, nd, []);
-
-            np = size(X, 2);
-            nc = obj.NCodims;
-            J = zeros(nc, nd, np);
-
-            for i = 1:nc
-                for j = 1:nd
-                    order = zeros(1, nd);
-                    order(j) = 1;
-                    if np > 0
-                        dYj = obj.diffImpl(X, order);
-                        if size(dYj, 1) == 1
-                            J(i, j, :) = dYj;
-                        else
-                            J(i, j, :) = dYj(i, :);
-                        end
-                    end
-                end
-            end
-
-            if length(nx) > 2
-                J = reshape(J, [nc, nd, nx(2:end)]);
-            end
-        end
-
-        function G = gradient(obj, X)
-            % GRADIENT Compute the gradient at specified points.
-            %
-            %   G = gradient(obj, X) computes the gradient vector of a
-            %   scalar-valued function at the specified points.
-            %
-            %   The gradient is only defined for scalar-valued functions.
-
-            arguments
-                obj mdemat.data.function.Function
-                X {mustBeNumeric}
-            end
-
-            nd = obj.NDims;
-            nc = obj.NCodims;
-            assert(all(nc == 1, 'all'), 'mdemat:data:function:Function:NotScalarValued', ...
-                '%s', 'Gradient is only defined for scalar-valued functions.');
-
-            J = obj.jacobian(X);
-
-            nx = size(X);
-            if length(nx) > 2
-                G = reshape(squeeze(J(1, :, :)), [nd, nx(2:end)]);
+            obj.checkInput(points);
+            shape = size(points);
+            batch = reshape(points, obj.NDims, []);
+            if isempty(batch) || obj.NCodims == 0
+                values = zeros(obj.NCodims, size(batch, 2), 'like', points);
             else
-                G = squeeze(J(1, :, :));
+                values = obj.evalImpl(batch);
             end
+            obj.checkOutput(values, size(batch, 2));
+            values = reshape(values, [obj.NCodims, shape(2:end)]);
         end
 
-        function TF = get.IsWellDefined(obj)
-            % GET.ISWELLDEFINED Check if a function is well-defined.
+        function values = diff(obj, points, order)
+            %DIFF Evaluate a partial derivative; zero order is evaluation.
+            arguments
+                obj mdemat.data.function.Function
+                points {mustBeNumeric}
+                order {mustBeNumeric}
+            end
+            obj.checkInput(points);
+            valid = isreal(order) && isvector(order) && numel(order) == obj.NDims && ...
+                all(isfinite(order(:)) & order(:) >= 0 & order(:) == fix(order(:))) && ...
+                all(order(:) <= flintmax);
+            assert(valid, 'mdemat:data:function:Function:InvalidInput', ...
+                'Derivative order must contain one finite nonnegative integer per input axis.');
+            order = double(order(:).');
+            if all(order == 0)
+                values = obj.eval(points);
+                return;
+            end
+            shape = size(points);
+            batch = reshape(points, obj.NDims, []);
+            if isempty(batch) || obj.NCodims == 0
+                values = zeros(obj.NCodims, size(batch, 2), 'like', points);
+            else
+                values = obj.diffImpl(batch, order);
+            end
+            obj.checkOutput(values, size(batch, 2));
+            values = reshape(values, [obj.NCodims, shape(2:end)]);
+        end
 
-            TF = (obj.NDims > 0) && (obj.NCodims > 0);
+        function jacobian = jacobian(obj, points)
+            %JACOBIAN Return m-by-d-by-sampling-shape, J_ij=partial_j f_i.
+            arguments
+                obj mdemat.data.function.Function
+                points {mustBeNumeric}
+            end
+            obj.checkInput(points);
+            shape = size(points);
+            batch = reshape(points, obj.NDims, []);
+            jacobian = zeros(obj.NCodims, obj.NDims, size(batch, 2), class(points));
+            for axis = 1:obj.NDims
+                order = zeros(1, obj.NDims);
+                order(axis) = 1;
+                derivative = obj.diff(batch, order);
+                jacobian(:, axis, :) = reshape(derivative, obj.NCodims, 1, size(batch, 2));
+            end
+            jacobian = reshape(jacobian, [obj.NCodims, obj.NDims, shape(2:end)]);
+        end
+
+        function gradient = gradient(obj, points)
+            %GRADIENT Return d-by-sampling-shape for a scalar function.
+            arguments
+                obj mdemat.data.function.Function
+                points {mustBeNumeric}
+            end
+            assert(obj.NCodims == 1, ...
+                'mdemat:data:function:Function:NotScalarValued', ...
+                'Gradient is only defined for scalar-valued functions.');
+            shape = size(points);
+            gradient = reshape(obj.jacobian(points), [obj.NDims, shape(2:end)]);
         end
     end
 
     methods (Access = protected)
-        function Y = evalImpl(obj, X)
-            % EVALIMPL Implementation of function evaluation.
-
-            Y = X;
-            assert(all(0, 'all'), 'mdemat:data:function:Function:NotImplemented', ...
-                'Method evalImpl is not implemented by class %s.', class(obj));
+        function checkInput(obj, points)
+            assert(isfloat(points) && size(points, 1) == obj.NDims, ...
+                'mdemat:data:function:Function:InvalidInput', ...
+                'Points must be a single/double array with NDims rows.');
         end
 
-        function dY = diffImpl(obj, X, ~)
-            % DIFFIMPL Implementation of function derivative
-            % evaluation.
-
-            dY = X;
-            assert(all(0, 'all'), 'mdemat:data:function:Function:NotImplemented', ...
-                'Method diffImpl is not implemented by class %s.', class(obj));
+        function checkOutput(obj, values, count)
+            assert(isnumeric(values) && ismatrix(values) && ...
+                size(values, 1) == obj.NCodims && size(values, 2) == count, ...
+                'mdemat:data:function:Function:InvalidOutput', ...
+                'Implementation must return NCodims rows and one column per point.');
         end
+
+        function values = diffImpl(obj, ~, ~)
+            error('mdemat:data:function:Function:NotImplemented', ...
+                'Derivatives are not implemented by %s.', class(obj));
+            values = []; %#ok<UNRCH>
+        end
+    end
+
+    methods (Abstract, Access = protected)
+        values = evalImpl(obj, points)
     end
 end

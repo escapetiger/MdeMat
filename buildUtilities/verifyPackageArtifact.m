@@ -1,8 +1,9 @@
 function report = verifyPackageArtifact(artifact)
 %VERIFYPACKAGEARTIFACT Install/exercise an artifact in this fresh MATLAB process.
 %   Invoke from a NEW external MATLAB batch process after packaging exits.
-%   No nested MATLAB process is launched. Only the artifact and standalone
-%   verifier enter a native temporary folder. Cached checkout code is refused.
+%   Only the artifact and standalone verifier enter a native temporary folder.
+%   GUI checks launch actual isolated workers from the installed toolbox;
+%   cached checkout code is refused in this external acceptance process.
 arguments
     artifact {mustBeTextScalar, mustBeFile}
 end
@@ -16,7 +17,7 @@ work = tempname;
 mkdir(work);
 originalFolder = pwd;
 originalPath = path;
-guard = onCleanup(@() cleanWork(work, originalFolder, originalPath)); %#ok<NASGU>
+guard = onCleanup(@() cleanWork(work, originalFolder, originalPath));
 copyfile(artifact, fullfile(work, 'MdeMat.mltbx'));
 copyfile(fullfile(root, 'buildUtilities', 'verifyInstalledPackage.m'), work);
 cd(work);
@@ -34,7 +35,8 @@ if isfile(file), report = jsondecode(fileread(file));
 else, report = struct('passed', false, 'reason', 'Verifier did not produce evidence.'); end
 clear guard;
 report.temporaryWorkRemoved = ~isfolder(work);
-writeBuildEvidence(fullfile(root, 'release', 'installed-package.json'), report);
+metadata=jsondecode(fileread(fullfile(root,'toolbox','resources','toolbox.json')));
+writeBuildEvidence(fullfile(root,'release',"installed-package-"+metadata.version+".json"),report);
 if ~isempty(failure), rethrow(failure); end
 if ~report.passed
     error('mdemat:build:InstalledArtifactFailed', 'Installed check failed; inspect release evidence.');

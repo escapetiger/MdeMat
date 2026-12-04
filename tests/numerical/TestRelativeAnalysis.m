@@ -12,7 +12,7 @@ classdef TestRelativeAnalysis < matlab.unittest.TestCase
                 % These ordinary scalar components share an explicit identity;
                 % component 3 is absent (zero) in the coarse representation.
                 reference(3,:) = 0;
-                report = mdemat.tools.analyze.weightedError(values,reference,plan.Weights);
+                report = mdemat.utils.analyze.weightedError(values,reference,plan.Weights);
                 errors(level,:) = [norm(report.ComponentL1),norm(report.ComponentL2), ...
                     norm(report.ComponentLInf)];
                 componentErrors(level,:) = report.ComponentL2.';
@@ -22,16 +22,16 @@ classdef TestRelativeAnalysis < matlab.unittest.TestCase
             test.verifyEqual(errors,[1;1/4]*[6,sqrt(6),1]*magnitude,AbsTol=2e-12);
             test.verifyEqual(componentErrors(:,[1,3]), ...
                 sqrt(6)*[1;1/4]*[0.4,0.3],AbsTol=2e-12);
-            rates = mdemat.tools.analyze.convergenceRates(scales,errors);
+            rates = mdemat.utils.analyze.convergenceRates(scales,errors);
             test.verifyEqual(rates.LocalRates,2*ones(1,3),AbsTol=2e-12);
         end
     end
 end
 
 function [fine,coarse] = states(level)
-element = mdemat.common.fem.BH1OrthotopeElement.nodal(2,3);
-coarseSpace = mdemat.common.fem.FiniteElementSpace( ...
-    mdemat.data.mesh.UniformGrid([0,2,-1,2],[1,2]*2^(level-1)),element);
+element = mdemat.common.fem.orthotopeExpansion(2, 2, representation="nodal");
+coarseSpace = mdemat.common.fem.Space( ...
+    mdemat.data.mesh.Grid.uniform([0,2,-1,2],[1,2]*2^(level-1)),element);
 fineSpace = coarseSpace.refine(1);
 base = @(x) 1+x(1,:)+x(2,:).^2;
 scale = 4^(1-level);

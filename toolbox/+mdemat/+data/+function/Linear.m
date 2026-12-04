@@ -1,74 +1,38 @@
 classdef Linear < mdemat.data.function.Function
-    % LINEAR Function representing linear/affine transformations.
-    %
-    %   Linear represents linear/affine transformations of the form:
-    %
-    %   \f[
-    %     f(x) = A*x + b
-    %   \f]
-    %
-    %   where \f$A\f$ is an \f$m\times n\f$ matrix and \f$b\f$ is an
-    %   \f$m\times 1\f$ vector. When \f$b\f$ is not provided or is zero,
-    %   this reduces to a pure linear transformation.
-    %
-    % See also:
-    %   mdemat.data.function.Function, mdemat.data.function.Constant
-
-    properties
-        A % Transformation matrix (nCodims x nDims)
-        b % Translation vector (nCodims x 1)
+    %LINEAR Affine mapping f(x)=A*x+Offset, with finite single/double parameters.
+    %   Linear(A,offset=b) accepts a vector of size(A,1) entries. An empty
+    %   offset denotes zero. The serialized shift field stores this offset.
+    properties (SetAccess = private)
+        A
+        Offset
     end
-
     methods
-        function obj = Linear(A, options)
-            % LINEAR Constructor for the Linear class.
-            %
-            %   obj = Linear(A) creates a pure linear transformation
-            %   \f$f(x) = Ax\f$.
-            %
-            %   obj = Linear(A, b=b) creates an affine transformation
-            %   \f$f(x) = Ax + b\f$.
-
+        function obj = Linear(matrix, options)
             arguments
-                A {mustBeNumeric, mustBeNonempty}
-                options.b {mustBeNumeric} = []
+                matrix {mustBeNumeric, mustBeFloat, mustBeFinite, mustBeNonempty}
+                options.offset {mustBeNumeric, mustBeFloat, mustBeFinite} = []
             end
-
-            assert(all(ismatrix(A), 'all'), 'mdemat:data:function:Linear:InvalidInput', ...
-                '%s', 'A must be a numeric matrix.');
-
-            [nCodims, nDims] = size(A);
-
-            assert(all(isempty(options.b) || length(options.b) == nCodims, 'all'), ...
-                'mdemat:data:function:Linear:InvalidInput', '%s', 'b must have the same number of rows as A.');
-
-            obj@mdemat.data.function.Function(nDims=nDims, nCodims=nCodims);
-            obj.A = A;
-            obj.b = options.b;
+            valid = ismatrix(matrix) && (isempty(options.offset) || ...
+                (isvector(options.offset) && numel(options.offset) == size(matrix, 1)));
+            assert(valid, 'mdemat:data:function:Linear:InvalidInput', ...
+                'A must be a matrix and offset must be a vector with size(A,1) entries.');
+            obj@mdemat.data.function.Function(nDims=size(matrix, 2), nCodims=size(matrix, 1));
+            obj.A = matrix;
+            obj.Offset = options.offset(:);
         end
     end
-
     methods (Access = protected)
-        function Y = evalImpl(obj, X)
-            % EVALIMPL Implementation of linear function evaluation.
-
-            np = size(X, 2);
-            Y = obj.A * X;
-
-            if ~isempty(obj.b)
-                Y = Y + repmat(obj.b(:), 1, np);
+        function values = evalImpl(obj, points)
+            values = obj.A * points;
+            if ~isempty(obj.Offset)
+                values = values + obj.Offset;
             end
         end
-
-        function dY = diffImpl(obj, X, order)
-            % DIFFIMPL Implementation of linear function derivative.
-
-            np = size(X, 2);
-
+        function values = diffImpl(obj, points, order)
             if sum(order) == 1
-                dY = repmat(obj.A(:, find(order > 0, 1)), 1, np);
+                values = repmat(obj.A(:, find(order, 1)), 1, size(points, 2));
             else
-                dY = zeros(obj.NCodims, np);
+                values = zeros(obj.NCodims, size(points, 2), 'like', obj.A);
             end
         end
     end

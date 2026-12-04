@@ -1,258 +1,130 @@
 classdef Ball < mdemat.data.geometry.Geometry
-    % BALL Geometry for n-ball domains.
-    %
-    %   Ball represents a generalized geometric domain that extends
-    %   the concept of filled circles and solid spheres to arbitrary
-    %   dimensions. It represents the region enclosed by an
-    %   \f$(n-1)\f$-dimensional sphere in n-dimensional Euclidean space.
-    %   Dimensional representations:
-    %   - 1-ball: A line segment
-    %   - 2-ball: A disk (filled circle)
-    %   - 3-ball: A solid sphere
-    %   - n-ball: A solid region in n-dimensional space
-    %
-    % See also:
-    %   mdemat.data.geometry.Geometry, mdemat.data.geometry.Sphere
-
-    properties
-        Center % Center
-        Radius % Radius
+    % BALL Closed Euclidean ball with finite real center and radius.
+    %   isInside excludes a scale-aware boundary band. In one dimension
+    %   spherical conversion retains the explicit Cartesian convention.
+    properties (SetAccess = private)
+        Center
+        Radius
     end
-
     properties (Dependent)
-        BBox % Bounding box
-        Boundary % Boundary of the ball
+        BBox
+        Boundary
     end
-
     methods
+
         function obj = Ball(center, radius)
-            % BALL Construct an instance of Ball.
-            %
-            %   obj = Ball(center, radius) creates a ball with
-            %   specified @a center and @a radius.
-
-            arguments
-                center {mustBeVector, mustBeNumeric}
-                radius (1,1) {mustBeNonnegative, mustBeNumeric}
-            end
-
-            obj@mdemat.data.geometry.Geometry(length(center));
-            obj.Center = center(:).';
-            obj.Radius = radius;
+            assert(isfloat(center) && isreal(center) && isvector(center) && ...
+                   ~isempty(center) && all(isfinite(center)) && isfloat(radius) && ...
+                   isreal(radius) && isscalar(radius) && isfinite(radius) && radius >= 0, ...
+                   'mdemat:data:geometry:Ball:InvalidInput', 'Center/radius require finite real single/double values; radius is nonnegative.');
+            obj@mdemat.data.geometry.Geometry(numel(center));
+            obj.Center = double(center(:).');
+            obj.Radius = double(radius);
         end
 
-        function bbox = get.BBox(obj)
-            % GET.BBOX Returns the bounding box.
-
-            bbox = [obj.Center - obj.Radius, obj.Center + obj.Radius].';
-        end
-
-        function m = magnitude(obj)
-            % MAGNITUDE Returns the volume of the ball.
-            %
-            %   m = magnitude(obj) computes the n-dimensional volume of the
-            %   ball using the general formula for hyperballs.
-
-            arguments
-                obj mdemat.data.geometry.Ball
-            end
-
-            nd = obj.NDims;
-            r = obj.Radius;
-            switch nd
-                case 1
-                    m = 2 * r;
-                case 2
-                    m = pi * r^2;
-                case 3
-                    m = 4 / 3 * pi * r^3;
-                otherwise
-                    m = pi^(nd / 2) / gamma(nd/2+1) * r^nd;
-            end
-        end
-
-        function TF = isInside(obj, X)
-            % ISINSIDE Tests if points are inside the ball.
-            %
-            %   TF = isInside(obj, X) determines whether points @a X lie
-            %   strictly within the interior of the ball, excluding
-            %   the boundary surface. @a X should be an nd-by-np matrix.
-
-            arguments
-                obj mdemat.data.geometry.Ball
-                X {mustBeNumeric}
-            end
-
-            nd = obj.NDims;
-            nx = size(X);
-            assert(all(nx(1) == nd, 'all'), 'mdemat:data:geometry:Ball:DimensionMismatch', ...
-                '%s', 'Point dimension must match geometry dimension.');
-
-            r = obj.Radius;
-            c = obj.Center(:);
-            TF = sum((X - c).^2, 1) < r^2;
-        end
-
-        function TF = isOnBoundary(obj, X)
-            % ISONBOUNDARY Tests if points are on the ball boundary.
-            %
-            %   TF = isOnBoundary(obj, X) determines whether points @a X lie
-            %   exactly on the surface of the ball. @a X should be an
-            %   nd-by-np matrix.
-
-            arguments
-                obj mdemat.data.geometry.Ball
-                X {mustBeNumeric}
-            end
-
-            nd = obj.NDims;
-            nx = size(X);
-            assert(all(nx(1) == nd, 'all'), 'mdemat:data:geometry:Ball:DimensionMismatch', ...
-                '%s', 'Point dimension must match geometry dimension.');
-
-            r = obj.Radius;
-            c = obj.Center(:);
-            tol = sqrt(eps);
-            TF = abs(sum((X - c).^2, 1)-r^2) <= tol;
+        function box = get.BBox(obj)
+            box = reshape([obj.Center - obj.Radius; obj.Center + obj.Radius], [], 1);
         end
 
         function sphere = get.Boundary(obj)
-            % GET.BOUNDARY Returns the surface of the ball.
-            %
-            %   sphere = get.Boundary(obj) returns the corresponding
-            %   Sphere object that represents the boundary surface of
-            %   this ball. The boundary sphere has the same center and
-            %   radius as the ball.
-
-            arguments
-                obj mdemat.data.geometry.Ball
-            end
-
             sphere = mdemat.data.geometry.Sphere(obj.Center, obj.Radius);
         end
 
-        function S = cartesianToSpherical(obj, C)
-            % CARTESIANTOSPHERICAL Converts Cartesian to spherical
-            % coordinates.
-            %
-            %   S = cartesianToSpherical(obj, C) converts points from
-            %   Cartesian coordinates to spherical coordinates using
-            %   standard mathematical convention where the first coordinate
-            %   is the radius, followed by (n-1) angles.
-
-            arguments
-                obj mdemat.data.geometry.Ball
-                C {mustBeNumeric}
+        function m = magnitude(obj)
+            if obj.NDims == 1
+                m = 2 * obj.Radius;
+                return
             end
-
-            nd = obj.NDims;
-            if nd == 1
-                S = C;
-                return;
+            if obj.Radius == 0
+                m = 0;
+                return
             end
-
-            nx = size(C);
-            assert(all(nx(1) == nd, 'all'), 'mdemat:data:geometry:Ball:DimensionMismatch', ...
-                '%s', 'Point dimension must match geometry dimension.');
-
-            C = reshape(C, nx(1), []);
-
-            isInDomain = all(obj.isInside(C) | obj.isOnBoundary(C));
-            assert(all(isInDomain, 'all'), 'mdemat:data:geometry:Ball:InvalidInput', ...
-                '%s', 'Input points must be inside or on the boundary.');
-
-            C = C - obj.Center(:);
-            S = zeros(size(C));
-            r = sqrt(sum(C.^2, 1));
-            S(1, :) = r;
-            mr = (r ~= 0);
-            if any(mr)
-                for i = 2:(nd - 1)
-                    p = sqrt(sum(C((i-1):nd, mr).^2, 1));
-                    mp = (p ~= 0);
-                    if any(mp)
-                        ms = mr;
-                        ms(mr) = mp;
-                        S(i, ms) = acos(C(i-1, ms) ./ p(mp));
-                    end
-                end
-                a = atan2(C(nd, mr), C(nd-1, mr));
-                ma = (a < 0);
-                a(ma) = a(ma) + 2 * pi;
-                S(nd, mr) = a;
-            end
-            S = reshape(S, nx);
+            m = exp(obj.NDims / 2 * log(pi) - gammaln(obj.NDims / 2 + 1) + obj.NDims * log(obj.Radius));
         end
 
-        function C = sphericalToCartesian(obj, S)
-            % SPHERICALTOCARTESIAN Converts spherical to Cartesian
-            % coordinates.
-            %
-            %   C = sphericalToCartesian(obj, S) converts points from
-            %   spherical coordinates back to Cartesian coordinates.
-            %   This is the inverse of the cartesianToSpherical method.
-
-            arguments
-                obj mdemat.data.geometry.Ball
-                S {mustBeNumeric}
-            end
-
-            nd = obj.NDims;
-            if nd == 1
-                C = S;
-                return;
-            end
-
-            nx = size(S);
-
-            assert(all(nx(1) == nd, 'all'), 'mdemat:data:geometry:Ball:DimensionMismatch', ...
-                '%s', 'Point dimension must match geometry dimension.');
-
-            S = reshape(S, nx(1), []);
-
-            assert(all(all(S(1, :) >= 0), 'all'), 'mdemat:data:geometry:Ball:InvalidInput', ...
-                '%s', 'Radius must be non-negative.');
-
-            isAngleInRange = all(S(2:nd-1, :) >= 0 & S(2:nd-1, :) <= pi);
-            assert(all(isAngleInRange, 'all'), 'mdemat:data:geometry:Ball:InvalidInput', ...
-                '%s', 'First nd-2 angles must be in the range [0, pi].');
-
-            isAngleInRange = all(S(nd, :) >= 0 & S(nd, :) <= 2*pi);
-            assert(all(isAngleInRange, 'all'), 'mdemat:data:geometry:Ball:InvalidInput', ...
-                '%s', 'Last angles must be in the range [0, 2*pi].');
-
-            r = S(1, :);
-            A = S(2:end, :);
-            C = zeros(size(S));
-            for i = 1:(nd-1)
-                u = ones(1, size(S, 2));
-                for j = 1:(i-1)
-                    u = u .* sin(A(j, :));
-                end
-                C(i, :) = r .* u .* cos(A(i, :));
-            end
-            u = ones(1, size(S, 2));
-            for j = 1:(nd-1)
-                u = u .* sin(A(j, :));
-            end
-            C(nd, :) = r .* u;
-            C = C + obj.Center(:);
-            C = reshape(C, nx);
+        function tf = isInside(obj, x)
+            [x, shape] = obj.pointBatch(x);
+            [r, tol] = obj.radialDistance(x);
+            tf = reshape(r < obj.Radius - tol, [1, shape(2:end)]);
         end
+
+        function tf = isOnBoundary(obj, x)
+            [x, shape] = obj.pointBatch(x);
+            [r, tol] = obj.radialDistance(x);
+            tf = reshape(abs(r - obj.Radius) <= tol, [1, shape(2:end)]);
+        end
+
+        function s = cartesianToSpherical(obj, x)
+            [x, shape] = obj.pointBatch(x);
+            [r, tol] = obj.radialDistance(x);
+            assert(all(r <= obj.Radius + tol), ...
+                   'mdemat:data:geometry:Ball:InvalidInput', 'Points must belong to the ball.');
+            if obj.NDims == 1
+                s = reshape(x, shape);
+                return
+            end
+            x = x - obj.Center(:);
+            s = zeros(size(x));
+            s(1, :) = r;
+            for k = 1:obj.NDims - 2
+                tail = zeros(1, size(x, 2));
+                for j = k:obj.NDims
+                    tail = hypot(tail, x(j, :));
+                end
+                good = tail > 0;
+                ratio = max(-1, min(1, x(k, good) ./ tail(good)));
+                s(k + 1, good) = acos(ratio);
+            end
+            s(end, :) = mod(atan2(x(end, :), x(end - 1, :)), 2 * pi);
+            s = reshape(s, shape);
+        end
+
+        function x = sphericalToCartesian(obj, s)
+            [s, shape] = obj.pointBatch(s);
+            if obj.NDims == 1
+                assert(all(obj.isInside(s) | obj.isOnBoundary(s), 'all'), ...
+                       'mdemat:data:geometry:Ball:InvalidInput', 'Cartesian points must belong to the interval.');
+                x = reshape(s, shape);
+                return
+            end
+            assert(all(s(1, :) >= 0 & s(1, :) <= obj.Radius + 32 * eps(obj.Radius)) && ...
+                   all(s(2:end - 1, :) >= 0 & s(2:end - 1, :) <= pi, 'all') && ...
+                   all(s(end, :) >= 0 & s(end, :) <= 2 * pi), ...
+                   'mdemat:data:geometry:Ball:InvalidInput', 'Invalid radius or spherical angles.');
+            x = zeros(size(s));
+            product = s(1, :);
+            for k = 1:obj.NDims - 1
+                x(k, :) = product .* cos(s(k + 1, :));
+                product = product .* sin(s(k + 1, :));
+            end
+            x(end, :) = product;
+            x = x + obj.Center(:);
+            x = reshape(x, shape);
+        end
+
     end
-
     methods (Static)
-        function obj = unit(nDims)
-            % UNIT Creates a unit ball centered at origin.
-            %
-            %   obj = unit(nDims) creates a unit ball centered at
-            %   the origin with radius 1 and dimension @a nDims.
 
-            assert(all(nDims >= 1, 'all'), 'mdemat:data:geometry:Ball:InvalidInput', ...
-                '%s', 'Dimension must be a positive integer.');
-            center = zeros(1, nDims);
-            radius = 1;
-            obj = mdemat.data.geometry.Ball(center, radius);
+        function obj = unit(nDims)
+            arguments
+                nDims (1, 1) double {mustBePositive, mustBeInteger}
+            end
+            obj = mdemat.data.geometry.Ball(zeros(1, nDims), 1);
         end
+
+    end
+    methods (Access = private)
+
+        function [r, tol] = radialDistance(obj, x)
+            delta = x - obj.Center(:);
+            r = zeros(1, size(x, 2));
+            for k = 1:obj.NDims
+                r = hypot(r, delta(k, :));
+            end
+            scale = max(max(abs(x), [], 1), max(abs(obj.Center)));
+            scale = max(scale, obj.Radius);
+            tol = 16 * eps(scale);
+        end
+
     end
 end

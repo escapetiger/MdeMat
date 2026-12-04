@@ -18,15 +18,15 @@ classdef TestApplicationRadiation < matlab.unittest.TestCase
                     callback=@(event, state) testCase.verifyEqual( ...
                         event.time, state.History.time(end), 'AbsTol', 1e-14));
                 if velocity.NRhsDofs > 0
-                    element = velocity.Rhs.Element;
+                    element = velocity.Rhs;
                 else
-                    element = velocity.Lhs.Element;
+                    element = velocity.Lhs;
                 end
-                points = element.Volume.Nodes;
+                points = element.Projection.Nodes;
                 actual = result.state.distribution([-0.3, 0.2], points);
                 testCase.verifyEqual(actual, ones(size(actual)), 'AbsTol', 2e-10);
                 testCase.verifyEqual(result.diagnostics.mass(end), ...
-                    element.Geometry.magnitude(), 'AbsTol', 3e-10);
+                    element.Domain.magnitude(), 'AbsTol', 3e-10);
                 testCase.verifyEmpty(scheme.Observers.visualizer);
                 testCase.verifyEqual(scheme.Observation.Analysis.PointsPerDimension, 0);
                 testCase.verifyEmpty(scheme.Observers.timer);
@@ -49,7 +49,7 @@ classdef TestApplicationRadiation < matlab.unittest.TestCase
             record = mdemat.application.radiation.problem(space, velocity, initial, ...
                 final, 0.002, config=config);
             result = mdemat.application.radiation.solve(record);
-            velocities = velocity.Rhs.Element.Volume.Nodes;
+            velocities = velocity.Rhs.Projection.Nodes;
             mean = source/absorption+(1-source/absorption)*exp(-absorption*final);
             exact = mean+0.2*velocities*exp(-(scattering+absorption)*final);
             actual = result.state.distribution(0, velocities);
@@ -58,9 +58,9 @@ classdef TestApplicationRadiation < matlab.unittest.TestCase
         end
 
         function diffusionScalingHasAnIndependentTelegraphReference(testCase)
-            mesh = mdemat.data.mesh.UniformGrid([0, 2*pi], 12);
-            element = mdemat.common.fem.BH1OrthotopeElement.modal(1, 3);
-            space = mdemat.common.fem.FiniteElementSpace(mesh, element);
+            mesh = mdemat.data.mesh.Grid.uniform([0, 2*pi], 12);
+            element = mdemat.common.fem.orthotopeExpansion(1, 2);
+            space = mdemat.common.fem.Space(mesh, element);
             velocity = TestApplicationRadiation.velocity(1, 'combined');
             amplitude = 0.1;
             final = 0.05;
@@ -89,7 +89,7 @@ classdef TestApplicationRadiation < matlab.unittest.TestCase
 
         function pureMicroFreeStreamingAndTimeDependentInflow(testCase)
             velocity = TestApplicationRadiation.velocity(1, 'micro');
-            velocities = velocity.Rhs.Element.Volume.Nodes;
+            velocities = velocity.Rhs.Projection.Nodes;
             final = 0.03;
             reference = linspace(-0.5, 0.5, 5);
             for boundary = {'periodic', 'inflow'}
@@ -106,9 +106,9 @@ classdef TestApplicationRadiation < matlab.unittest.TestCase
                     config = struct('tOdeIntName', 'sdirk2', 'bc', exact);
                     tolerance = 2e-10; % Linear space/time solution is representable.
                 end
-                mesh = mdemat.data.mesh.UniformGrid(bounds, 16);
-                element = mdemat.common.fem.BH1OrthotopeElement.modal(1, 2);
-                space = mdemat.common.fem.FiniteElementSpace(mesh, element);
+                mesh = mdemat.data.mesh.Grid.uniform(bounds, 16);
+                element = mdemat.common.fem.orthotopeExpansion(1, 1);
+                space = mdemat.common.fem.Space(mesh, element);
                 record = mdemat.application.radiation.problem(space, velocity, initial, ...
                     final, 0.01, config=config);
                 result = mdemat.application.radiation.solve(record);
@@ -121,30 +121,30 @@ classdef TestApplicationRadiation < matlab.unittest.TestCase
 
         function uniformEquilibriumInTwoAndThreeSpatialDimensions(testCase)
             for dimension = 2:3
-                mesh = mdemat.data.mesh.UniformGrid( ...
+                mesh = mdemat.data.mesh.Grid.uniform( ...
                     repmat([0, 1], 1, dimension), repmat(2, 1, dimension));
-                element = mdemat.common.fem.BH1OrthotopeElement.nodal(dimension, 2);
-                space = mdemat.common.fem.FiniteElementSpace(mesh, element);
+                element = mdemat.common.fem.orthotopeExpansion(dimension, 1, representation="nodal");
+                space = mdemat.common.fem.Space(mesh, element);
                 velocity = TestApplicationRadiation.velocity(dimension, 'combined');
                 config = struct('scattering', 0.5, 'decomposition', 'partial', ...
                     'xBasisOrder', 2, 'tOdeIntName', 'sdirk2');
                 record = mdemat.application.radiation.problem(space, velocity, 1, ...
                     0.02, 0.01, config=config);
                 result = mdemat.application.radiation.solve(record);
-                nodes = velocity.Rhs.Element.Volume.Nodes;
+                nodes = velocity.Rhs.Projection.Nodes;
                 values = result.state.distribution(zeros(dimension, 1), nodes);
                 testCase.verifyEqual(values, ones(size(values)), 'AbsTol', 3e-9);
                 testCase.verifyEqual(result.diagnostics.mass(end), ...
-                    velocity.Rhs.Element.Geometry.magnitude(), 'AbsTol', 3e-9);
+                    velocity.Rhs.Domain.magnitude(), 'AbsTol', 3e-9);
                 testCase.verifyEqual(space.NMeshElements, 2^dimension);
             end
         end
 
         function angularFiltersDampHigherModesAndPreserveMass(testCase)
             space = TestApplicationRadiation.spatial('modal', 2, 2);
-            macro = mdemat.common.fem.SpectralSpace( ...
-                mdemat.common.fem.L2SphereElement.modal(1, 4, reduction='symmetry'));
-            velocity = mdemat.common.fem.SumSpace(macro, []);
+            macro =  ...
+                mdemat.common.spm.angularSpace(1, 4, reduction='symmetry');
+            velocity = mdemat.custom.kinetic.WeightedSumSpace(macro, []);
             initial = @(x, v, t) 1+0.1*(5*v.^3-3*v)/2;
             for filter = {'rot', 'exp'}
                 config = struct('useFilter', true, 'filterType', filter{1}, ...
@@ -167,9 +167,9 @@ classdef TestApplicationRadiation < matlab.unittest.TestCase
         function densityLimiterUsesPhysicalSamplesAndPreservesAdmissibleMeans(testCase)
             for basis = {'modal', 'nodal'}
                 space = TestApplicationRadiation.spatial(basis{1}, 3, 2);
-                macro = mdemat.common.fem.SpectralSpace( ...
-                    mdemat.common.fem.L2SphereElement.modal(1, 1, reduction='symmetry'));
-                velocity = mdemat.common.fem.SumSpace(macro, []);
+                macro =  ...
+                    mdemat.common.spm.angularSpace(1, 1, reduction='symmetry');
+                velocity = mdemat.custom.kinetic.WeightedSumSpace(macro, []);
                 initial = @(x, v, t) 1+4*(mod(x, 0.5)/0.5-0.5);
                 config = struct('usePositivityLimiter', true, ...
                     'positivityLimiterType', 'zhang_shu');
@@ -205,64 +205,66 @@ classdef TestApplicationRadiation < matlab.unittest.TestCase
 
         function angularRepresentationBoundsPreserveReducedAndSphericalSpaces(testCase)
             spatial = TestApplicationRadiation.spatial('nodal', 2, 2);
-            wrong = mdemat.common.fem.SpectralSpace( ...
-                mdemat.common.fem.L2OrthotopeElement.hermite(1, 3));
-            velocity = mdemat.common.fem.SumSpace([], wrong);
+            wrong =  ...
+                mdemat.common.spm.hermiteSpace(1, 3);
+            velocity = mdemat.custom.kinetic.WeightedSumSpace([], wrong);
             testCase.verifyError(@() mdemat.application.radiation.problem( ...
                 spatial, velocity, 1, 0, 0.01), 'MdeMat:Radiation:UnsupportedRepresentation');
 
-            nodal = mdemat.common.fem.SpectralSpace( ...
-                mdemat.common.fem.L2SphereElement.nodal(1, 2));
+            nodal =  ...
+                mdemat.custom.kinetic.angularSamples(1, 2);
             testCase.verifyError(@() mdemat.application.radiation.problem( ...
-                spatial, mdemat.common.fem.SumSpace(nodal, []), 1, 0, 0.01), ...
+                spatial, mdemat.custom.kinetic.WeightedSumSpace(nodal, []), 1, 0, 0.01), ...
                 'MdeMat:Radiation:UnsupportedRepresentation');
-            macro = mdemat.common.fem.SpectralSpace( ...
-                mdemat.common.fem.L2SphereElement.modal(1, 1));
-            otherRadius = mdemat.common.fem.SpectralSpace( ...
-                mdemat.common.fem.L2SphereElement.nodal(1, 2, radius=2));
+            macro =  ...
+                mdemat.common.spm.angularSpace(1, 1);
+            otherRadius =  ...
+                mdemat.custom.kinetic.angularSamples(1, 2, radius=2);
             testCase.verifyError(@() mdemat.application.radiation.problem( ...
-                spatial, mdemat.common.fem.SumSpace(macro, otherRadius), 1, 0, 0.01), ...
+                spatial, mdemat.custom.kinetic.WeightedSumSpace(macro, otherRadius), 1, 0, 0.01), ...
                 'MdeMat:Radiation:IncompatibleVelocitySpaces');
 
             % The interval is the supported symmetry reduction in one dimension.
-            macro = mdemat.common.fem.SpectralSpace( ...
-                mdemat.common.fem.L2SphereElement.modal(1, 1, reduction='symmetry'));
-            micro = mdemat.common.fem.SpectralSpace( ...
-                mdemat.common.fem.L2SphereElement.nodal(1, 3, reduction='symmetry'));
+            macro =  ...
+                mdemat.common.spm.angularSpace(1, 1, reduction='symmetry');
+            micro =  ...
+                mdemat.custom.kinetic.angularSamples(1, 3, reduction='symmetry');
             record = mdemat.application.radiation.problem(spatial, ...
-                mdemat.common.fem.SumSpace(macro, micro), 0.7, 0, 0.01);
+                mdemat.custom.kinetic.WeightedSumSpace(macro, micro), 0.7, 0, 0.01);
             result = mdemat.application.radiation.solve(record);
             testCase.verifyEqual(result.state.Dofs.F, ...
                 0.7*ones(size(result.state.Dofs.F)), 'AbsTol', 2e-12);
 
             % In the original 2D symmetry scenarios both angular domains are S^2,
             % even though the two factory calls use physical dimensions 2 and 3.
-            mesh = mdemat.data.mesh.UniformGrid([0, 1, -1, 1], [1, 1]);
-            spatial2 = mdemat.common.fem.FiniteElementSpace(mesh, ...
-                mdemat.common.fem.BH1OrthotopeElement.nodal(2, 2));
-            macro = mdemat.common.fem.SpectralSpace( ...
-                mdemat.common.fem.L2SphereElement.modal(2, 1, reduction='symmetry'));
-            micro = mdemat.common.fem.SpectralSpace( ...
-                mdemat.common.fem.L2SphereElement.nodal(3, [2, 4], reduction='symmetry'));
+            mesh = mdemat.data.mesh.Grid.uniform([0, 1, -1, 1], [1, 1]);
+            spatial2 = mdemat.common.fem.Space(mesh, ...
+                mdemat.common.fem.orthotopeExpansion(2, 1, representation="nodal"));
+            macro =  ...
+                mdemat.common.spm.angularSpace(2, 1, reduction='symmetry');
+            micro =  ...
+                mdemat.custom.kinetic.angularSamples(3, [2, 4], reduction='symmetry');
             record = mdemat.application.radiation.problem(spatial2, ...
-                mdemat.common.fem.SumSpace(macro, micro), 0.7, 0, 0.01);
+                mdemat.custom.kinetic.WeightedSumSpace(macro, micro), 0.7, 0, 0.01);
             result = mdemat.application.radiation.solve(record);
             testCase.verifyEqual(result.state.Dofs.F, ...
                 0.7*ones(size(result.state.Dofs.F)), 'AbsTol', 2e-12);
 
             % A reduction label alone does not invalidate the same S^2 chart.
-            micro.Element.DimReduction = 'topology';
+            old = micro;
+            micro = mdemat.custom.kinetic.AngularSampleSpace( ...
+                old.Basis,old.Domain,old.Projection.copy(),'topology',mass=old.Mass,design=old.Design);
             record = mdemat.application.radiation.problem(spatial2, ...
-                mdemat.common.fem.SumSpace(macro, micro), 0.7, 0, 0.01);
-            testCase.verifyEqual(record.velocitySpace.Rhs.Element.Geometry.BBox, ...
-                record.velocitySpace.Lhs.Element.Geometry.BBox);
+                mdemat.custom.kinetic.WeightedSumSpace(macro, micro), 0.7, 0, 0.01);
+            testCase.verifyEqual(record.velocitySpace.Rhs.Domain.BBox, ...
+                record.velocitySpace.Lhs.Domain.BBox);
         end
 
         function radialVelocityKernelGradientsHaveTheCorrectDirection(testCase)
             nodes = [-0.4, 0.7; 0.2, -0.3];
             points = [-0.8, 0.1, 0.9; 0.3, -0.7, 0.4];
             for kernel = {'gaussian', 'multiquadric', 'inverse_multiquadric'}
-                basis = mdemat.common.interpolation.RbfKernelBasis(nodes, ...
+                basis = mdemat.data.function.RbfKernelBasis(nodes, ...
                     kernel=kernel{1}, epsilon=[1; 1.7]);
                 for axis = 1:2
                     shift = zeros(2, 1);
@@ -277,13 +279,13 @@ classdef TestApplicationRadiation < matlab.unittest.TestCase
 
     methods (Static, Access = private)
         function space = spatial(type, order, count)
-            mesh = mdemat.data.mesh.UniformGrid([0, 1], count);
+            mesh = mdemat.data.mesh.Grid.uniform([0, 1], count);
             if strcmp(type, 'modal')
-                element = mdemat.common.fem.BH1OrthotopeElement.modal(1, order);
+                element = mdemat.common.fem.orthotopeExpansion(1, order-1);
             else
-                element = mdemat.common.fem.BH1OrthotopeElement.nodal(1, order);
+                element = mdemat.common.fem.orthotopeExpansion(1, order-1, representation="nodal");
             end
-            space = mdemat.common.fem.FiniteElementSpace(mesh, element);
+            space = mdemat.common.fem.Space(mesh, element);
         end
 
         function space = velocity(dimension, mode)
@@ -297,16 +299,16 @@ classdef TestApplicationRadiation < matlab.unittest.TestCase
                     count = 2;
                     reduction = 'topology';
                 end
-                macro = mdemat.common.fem.SpectralSpace( ...
-                    mdemat.common.fem.L2SphereElement.modal(dimension, count, reduction=reduction));
+                macro =  ...
+                    mdemat.common.spm.angularSpace(dimension, count, reduction=reduction);
             end
             if ~strcmp(mode, 'macro')
                 counts = {2, 8, [3, 6]};
-                micro = mdemat.common.fem.SpectralSpace( ...
-                    mdemat.common.fem.L2SphereElement.nodal(dimension, counts{dimension}, ...
-                        reduction='topology'));
+                micro =  ...
+                    mdemat.custom.kinetic.angularSamples(dimension, counts{dimension}, ...
+                        reduction='topology');
             end
-            space = mdemat.common.fem.SumSpace(macro, micro);
+            space = mdemat.custom.kinetic.WeightedSumSpace(macro, micro);
         end
     end
 end

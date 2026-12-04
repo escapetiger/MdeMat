@@ -63,7 +63,7 @@ maxDerivOrder = length(nodes) - 1; % Maximum derivative order for handles
 for k = 1:length(nodes)
     basis = mdemat.common.symbolic.LagrangeBasis(variable, nodes{k});
 
-    basis.compile(maxDerivOrder);
+    compiled=mdemat.common.symbolic.compileFunction(basis,maxDerivOrder);
 
     fprintf('Generated %d basis functions:\n', basis.NCodims);
 
@@ -79,8 +79,8 @@ for k = 1:length(nodes)
     fprintf('\n');
 
     if ~isempty(fileName)
-        basis.save(sprintf('%s_%d', fileName, k));
-        fprintf('Basis saved to: %s\n', [sprintf('%s_%d', fileName, k), basis.MetaExt]);
+        mdemat.common.symbolic.saveFunction(basis,sprintf('%s_%d', fileName, k),compiled=compiled,overwrite=true,createDirectory=true);
+        fprintf('Basis saved to: %s\n', [sprintf('%s_%d', fileName, k), '.mat']);
     end
 end
 end

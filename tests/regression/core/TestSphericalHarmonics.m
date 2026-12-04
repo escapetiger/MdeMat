@@ -6,8 +6,8 @@ classdef TestSphericalHarmonics < matlab.unittest.TestCase
     methods (Test)
         function directAndCompiledRealModesAreOrthonormal(testCase)
             [points, weights] = TestSphericalHarmonics.sphereRule();
-            direct = mdemat.common.spectral.SphericalHarmonicBasis(5, isNormalized=true);
-            compiled = mdemat.common.spectral.CompiledOrthogonalBasis(36, ...
+            direct = mdemat.data.function.SphericalHarmonicBasis(5, isNormalized=true);
+            compiled = mdemat.data.function.CompiledOrthogonalBasis(36, ...
                 'normal_spherical_harmonic');
             values = direct.eval(points);
             compiledValues = compiled.eval(points);

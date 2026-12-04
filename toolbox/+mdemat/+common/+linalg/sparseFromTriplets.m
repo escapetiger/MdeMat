@@ -1,15 +1,31 @@
-function A = sparseFromTriplets(T, m, n)
-% SPARSEFROMTRIPLETS Create sparse matrix from triplet format.
-%
-%   A = sparseFromTriplets(T, m, n) converts a triplet list
-%   (row, column, value) into a sparse matrix, automatically
-%   filtering out invalid indices (zeros or negative values).
-%
-%   This function creates a sparse matrix from triplet format where @a T
-%   contains [row, column, value] triplets. Invalid indices (zero or
-%   negative row/column indices) are automatically filtered out before
-%   creating the sparse matrix of size @a m by @a n.
-
-k = find((T(:, 1) > 0) & (T(:, 2) > 0) & (abs(T(:, 3)) > 1e-14));
-A = sparse(T(k, 1), T(k, 2), T(k, 3), m, n);
+function A = sparseFromTriplets(triplets, m, n)
+%SPARSEFROMTRIPLETS Coalesce valid COO entries without implicit thresholding.
+%   A = sparseFromTriplets(T,M,N) represents
+%       A(i,j) = sum(T(q,3), q with T(q,1)=i and T(q,2)=j).
+%   Duplicate coordinates sum through native sparse. Legitimate small values
+%   are retained; numerical pruning is a separate explicit owner decision.
+%   Coordinates must be positive integers within M-by-N. Producers remove
+%   their own preallocation sentinels before calling this public converter.
+%   Supported numeric payloads are converted to native double sparse storage.
+arguments
+    triplets {mustBeNumeric}
+    m (1, 1) {mustBeNumeric, mustBeReal, mustBeFinite, mustBeInteger, mustBeNonnegative}
+    n (1, 1) {mustBeNumeric, mustBeReal, mustBeFinite, mustBeInteger, mustBeNonnegative}
+end
+if ~ismatrix(triplets) || size(triplets, 2) ~= 3 || m > flintmax || n > flintmax
+    error('mdemat:linalg:TripletShape', 'Supply an N-by-3 COO table and exact matrix dimensions.');
+end
+indices = triplets(:, 1:2);
+if any(imag(indices) ~= 0, 'all')
+    error('mdemat:linalg:TripletIndices', 'COO indices must be real.');
+end
+indices = real(indices);
+if any(~isfinite(indices) | indices < 1 | indices ~= fix(indices), 'all') || ...
+        any(indices(:, 1) > m) || any(indices(:, 2) > n)
+    error('mdemat:linalg:TripletIndices', 'COO indices must reference the prescribed matrix shape.');
+end
+if any(~isfinite(triplets(:, 3)))
+    error('mdemat:linalg:TripletValues', 'COO values must be finite.');
+end
+A = sparse(double(indices(:, 1)), double(indices(:, 2)), double(triplets(:, 3)), double(m), double(n));
 end

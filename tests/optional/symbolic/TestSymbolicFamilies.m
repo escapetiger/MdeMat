@@ -13,13 +13,13 @@ classdef TestSymbolicFamilies < matlab.unittest.TestCase
             for family = families
                 for normalized = [false,true]
                     symbolic = mdemat.common.symbolic.(family{1})(variable,5,isNormalized=normalized);
-                    direct = mdemat.common.spectral.(family{1})(5,isNormalized=normalized);
-                    symbolic.compile(2);
-                    values = evaluate(symbolic,points,1);
+                    direct = mdemat.data.function.(family{1})(5,isNormalized=normalized);
+                    compiled=mdemat.common.symbolic.compileFunction(symbolic,2);
+                    values = evaluate(compiled,points,1);
                     test.verifyEqual(values,direct.eval(points),AbsTol=3e-13);
                     h = 1e-5;
                     derivative = (direct.eval(points+h)-direct.eval(points-h))/(2*h);
-                    test.verifyEqual(evaluate(symbolic,points,2),derivative,AbsTol=8e-8);
+                    test.verifyEqual(evaluate(compiled,points,2),derivative,AbsTol=8e-8);
                 end
             end
         end
@@ -31,9 +31,9 @@ classdef TestSymbolicFamilies < matlab.unittest.TestCase
             for family = {'LegendreBasis','ChebyshevBasis'}
                 symbolic = mdemat.common.symbolic.(family{1})(variable,4, ...
                     isNormalized=true,lower=lower,upper=upper);
-                symbolic.compile();
-                direct = mdemat.common.spectral.(family{1})(4,isNormalized=true);
-                test.verifyEqual(evaluate(symbolic,points,1), ...
+                compiled=mdemat.common.symbolic.compileFunction(symbolic);
+                direct = mdemat.data.function.(family{1})(4,isNormalized=true);
+                test.verifyEqual(evaluate(compiled,points,1), ...
                     sqrt(2/(upper-lower))*direct.eval(mapped),AbsTol=3e-13);
                 test.verifyError(@() mdemat.common.symbolic.(family{1})(variable,2, ...
                     lower=3,upper=2),'MdeMat:Symbolic:Interval');
@@ -48,16 +48,16 @@ classdef TestSymbolicFamilies < matlab.unittest.TestCase
             for normalized = [false,true]
                 symbolic = mdemat.common.symbolic.FourierBasis(variable,3, ...
                     lower=lower,upper=upper,isNormalized=normalized);
-                direct = mdemat.common.spectral.FourierBasis(3, ...
+                direct = mdemat.data.function.FourierBasis(3, ...
                     lower=lower,upper=upper,isNormalized=normalized);
-                symbolic.compile(1);
-                test.verifyEqual(evaluate(symbolic,points,1),direct.eval(points),AbsTol=3e-13);
+                compiled=mdemat.common.symbolic.compileFunction(symbolic,1);
+                test.verifyEqual(evaluate(compiled,points,1),direct.eval(points),AbsTol=3e-13);
             end
         end
     end
 end
 
 function values = evaluate(basis,points,column)
-values = zeros(basis.NCodims,numel(points));
-for row = 1:basis.NCodims, values(row,:)=basis.Handles{row,column}(points); end
+values = zeros(size(basis.Handles,1),numel(points));
+for row = 1:size(basis.Handles,1), values(row,:)=basis.Handles{row,column}(points); end
 end

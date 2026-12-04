@@ -17,14 +17,14 @@ classdef TestNumericBasisResources < matlab.unittest.TestCase
                         nodes = [-0.5; sort(real(roots(polyder(legendrePolynomial(count-1)))))/2; 0.5];
                     end
                     name = sprintf('unit_gauss_%s_lagrange_%d', family, count);
-                    basis = mdemat.common.approximation.CompiledFunction(1, count, name);
+                    basis = mdemat.data.function.CompiledFunction(1, count, name);
                     testCase.verifyEqual(basis.eval(nodes.'), eye(count), ...
                         sprintf('%s interpolation identity at independently computed roots.', name), ...
                         'AbsTol', 8e-12);
                 end
-                element = mdemat.common.fem.BH1OrthotopeElement.nodal(1,count);
+                element = mdemat.common.fem.orthotopeExpansion(1, count-1, representation="nodal");
                 weights = 1./((1-4*gaussian.^2).*polyval(polyder(legendre),2*gaussian).^2);
-                testCase.verifyEqual(element.Approximator.Mass, diag(weights), 'AbsTol', 1e-11);
+                testCase.verifyEqual(element.Mass, diag(weights), 'AbsTol', 1e-11);
             end
         end
         function bundledDataContainsOnlyPortableValues(testCase)
@@ -36,7 +36,7 @@ classdef TestNumericBasisResources < matlab.unittest.TestCase
                 metadata = loaded.metadata;
                 testCase.verifyTrue(TestNumericBasisResources.isPortable(metadata), ...
                     files(index).name);
-                basis = mdemat.common.approximation.CompiledFunction( ...
+                basis = mdemat.data.function.CompiledFunction( ...
                     metadata.nDims, metadata.nCodims, metadata.basisName);
                 testCase.verifyTrue(contains(basis.Metadata.resourceFile, ...
                     fullfile('resources', 'basis')));
@@ -46,7 +46,7 @@ classdef TestNumericBasisResources < matlab.unittest.TestCase
         end
 
         function monicLegendreValuesAndDerivatives(testCase)
-            basis = mdemat.common.approximation.CompiledFunction(1, 4, 'monic_unit_legendre');
+            basis = mdemat.data.function.CompiledFunction(1, 4, 'monic_unit_legendre');
             x = linspace(-0.49, 0.49, 23);
             testCase.verifyEqual(basis.eval(x), ...
                 [ones(size(x)); x; x.^2-1/12; x.^3-3*x/20], 'AbsTol', 2e-14);
@@ -61,7 +61,7 @@ classdef TestNumericBasisResources < matlab.unittest.TestCase
             for family = {'legendre', 'lobatto'}
                 for degreeCount = 1:6
                     name = sprintf('unit_gauss_%s_lagrange_%d', family{1}, degreeCount);
-                    basis = mdemat.common.approximation.CompiledFunction(1, degreeCount, name);
+                    basis = mdemat.data.function.CompiledFunction(1, degreeCount, name);
                     testCase.verifyEqual(sum(basis.eval(x), 1), ones(size(x)), ...
                         'AbsTol', 2e-11);
                     testCase.verifyEqual(sum(basis.diff(x, 1), 1), zeros(size(x)), ...
@@ -73,10 +73,10 @@ classdef TestNumericBasisResources < matlab.unittest.TestCase
         function undeclaredResourceNamesAreRejected(testCase)
             for name = {'../normal_legendre', 'normal_legendre/../normal_legendre', ...
                     'unknown_basis', 'unit_gauss_legendre_lagrange_7'}
-                testCase.verifyError(@() mdemat.common.approximation.CompiledFunction(1, 1, name{1}), ...
+                testCase.verifyError(@() mdemat.data.function.CompiledFunction(1, 1, name{1}), ...
                     'MdeMat:BasisResource:InvalidName');
             end
-            testCase.verifyError(@() mdemat.common.approximation.CompiledFunction( ...
+            testCase.verifyError(@() mdemat.data.function.CompiledFunction( ...
                 2, 37, 'normal_spherical_harmonic'), ...
                 'MdeMat:BasisResource:CapacityExceeded');
         end
@@ -87,18 +87,18 @@ classdef TestNumericBasisResources < matlab.unittest.TestCase
             metadata = loaded.metadata;
             bad = metadata;
             bad.expressions = {'unapproved field'};
-            testCase.verifyError(@() mdemat.common.approximation.CompiledFunction.compileResource(bad, 1, 1), ...
+            testCase.verifyError(@() mdemat.data.function.CompiledFunction.compileResource(bad, 1, 1), ...
                 'MdeMat:BasisResource:InvalidSchema');
             bad = metadata;
             bad.derivativeOrders = 1;
-            testCase.verifyError(@() mdemat.common.approximation.CompiledFunction.compileResource(bad, 1, 1), ...
+            testCase.verifyError(@() mdemat.data.function.CompiledFunction.compileResource(bad, 1, 1), ...
                 'MdeMat:BasisResource:InvalidSchema');
             for text = {'@(x)system(x)', '@(x)sym(x)', '@(x)eval(x)', ...
                     '@(x)x(1)', '@(x)x;1', '@(x)sin(x)+y', '@(x)x.field', ...
                     '@(x)cos', '@(x)pi(1)', '@(x,y)x', '@(x)[x,x]'}
                 bad = metadata;
                 bad.functionText{1} = text{1};
-                testCase.verifyError(@() mdemat.common.approximation.CompiledFunction.compileResource(bad, 1, 1), ...
+                testCase.verifyError(@() mdemat.data.function.CompiledFunction.compileResource(bad, 1, 1), ...
                     'MdeMat:BasisResource:InvalidExpression', text{1});
             end
         end

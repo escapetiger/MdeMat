@@ -1,4 +1,4 @@
-classdef LagrangeBasis < mdemat.common.symbolic.SymbolicFunction
+classdef LagrangeBasis < mdemat.data.function.SymbolicFunction
     % LAGRANGEBASIS Lagrange interpolation basis functions.
     %
     %   LagrangeBasis generates Lagrange interpolation basis functions for
@@ -6,38 +6,51 @@ classdef LagrangeBasis < mdemat.common.symbolic.SymbolicFunction
     %   equals 1 at one node and 0 at all other nodes.
     %
     % See also:
-    %   mdemat.common.symbolic.SymbolicFunction, mdemat.common.symbolic.LegendreBasis
+    %   mdemat.data.function.SymbolicFunction, mdemat.common.symbolic.LegendreBasis
 
-    properties
+    properties (SetAccess = protected)
         Nodes % Interpolation nodes
     end
 
     methods
-        function obj = LagrangeBasis(variables, nodes)
+        function obj = LagrangeBasis(variables, nodes, options)
             % LAGRANGEBASIS Construct Lagrange basis functions.
             %
             %   obj = LagrangeBasis(variables, nodes) creates Lagrange
             %   basis functions using the specified @a variables and
             %   interpolation @a nodes.
+            %   maxModes bounds the number of generated polynomials before
+            %   any pairwise symbolic construction (default 513).
 
             arguments   
                 variables {mustBeA(variables, 'sym')}
                 nodes {mustBeA(nodes, 'sym'), mustBeNonempty}
+                options.maxModes (1,1) double {mustBeFinite,mustBePositive,mustBeInteger} = 513
             end
 
-            obj = obj@mdemat.common.symbolic.SymbolicFunction(variables);
-            obj.Nodes = nodes;
-            obj.computeExpressions();
+            assert(isscalar(variables), 'mdemat:symbolic:Variables', 'This basis requires exactly one symbolic variable.');
+            assert(numel(nodes)<=options.maxModes,'mdemat:symbolic:GenerationBudget', ...
+                'Lagrange generation exceeds maxModes; raise the explicit budget if intended.');
+            obj = obj@mdemat.data.function.SymbolicFunction(variables);
+            assert(isempty(symvar(nodes)), 'mdemat:symbolic:Nodes', 'Interpolation nodes must be symbolic constants.');
+            assert(isvector(nodes) && all(isfinite(double(nodes)), 'all') && ...
+                isreal(double(nodes)) && numel(unique(nodes)) == numel(nodes), ...
+                'mdemat:symbolic:Nodes', 'Use distinct finite real constant interpolation nodes.');
+            obj.Nodes = nodes(:).';
+            % A derived constructor generates after its own parameters exist.
+            if strcmp(class(obj),'mdemat.common.symbolic.LagrangeBasis')
+                obj.computeExpressions();
+            end
         end
     end
 
-    methods (Access = private)
+    methods (Access = protected)
         function computeExpressions(obj)
             % COMPUTEEXPRESSIONS Compute Lagrange basis function expressions.
 
             z = obj.Nodes;
             n = length(obj.Nodes);
-            obj.Expressions = repmat(sym([]), n, 1);
+            expressions = sym(zeros(n,1));
 
             x = obj.Variables(1);
             for i = 1:n
@@ -47,8 +60,10 @@ classdef LagrangeBasis < mdemat.common.symbolic.SymbolicFunction
                         p = p * (x - z(j)) / (z(i) - z(j));
                     end
                 end
-                obj.Expressions(i) = horner(simplify(p));
+                expressions(i) = horner(simplify(p));
             end
+            % The data setter validates the complete symbolic vector once.
+            obj.Expressions = expressions;
         end
     end
 end

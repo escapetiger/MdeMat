@@ -1,8 +1,8 @@
 function [F, report] = add(A, B, options)
 %ADD Sum two represented fields and recompress with an explicit error budget.
 arguments
-    A mdemat.data.tensor.MatrixFactors
-    B mdemat.data.tensor.MatrixFactors
+    A mdemat.data.lowrank.MatrixFactors
+    B mdemat.data.lowrank.MatrixFactors
     options.ScaleB (1, 1) double {mustBeFinite} = 1
     options.RelativeTolerance (1, 1) double {mustBeNonnegative} = 0
     options.AbsoluteTolerance (1, 1) double {mustBeNonnegative} = 0

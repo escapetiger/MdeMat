@@ -16,7 +16,7 @@ classdef ChebyshevBasis < mdemat.common.symbolic.OrthogonalPolynomialBasis
     %   mdemat.common.symbolic.OrthogonalPolynomialBasis,
     %   mdemat.common.symbolic.LegendreBasis
 
-    properties
+    properties (SetAccess = protected)
         Lower % Lower bound
         Upper % Upper bound
     end
@@ -39,29 +39,25 @@ classdef ChebyshevBasis < mdemat.common.symbolic.OrthogonalPolynomialBasis
 
             arguments
                 variables {mustBeA(variables, 'sym')}
-                maxDegree {mustBeNonnegative, mustBeInteger}
-                options.isNormalized {mustBeNumericOrLogical} = false
-                options.isMonic {mustBeNumericOrLogical} = false
-                options.lower {mustBeNumeric, mustBeFinite} = -1
-                options.upper {mustBeNumeric, mustBeFinite} = 1
+                maxDegree (1, 1) double {mustBeFinite, mustBeNonnegative, mustBeInteger}
+                options.isNormalized (1, 1) logical = false
+                options.isMonic (1, 1) logical = false
+                options.maxModes (1, 1) double {mustBeFinite, mustBePositive, mustBeInteger} = 513
+                options.lower (1, 1) {mustBeNumeric, mustBeReal, mustBeFinite} = -1
+                options.upper (1, 1) {mustBeNumeric, mustBeReal, mustBeFinite} = 1
             end
 
             obj = obj@mdemat.common.symbolic.OrthogonalPolynomialBasis( ...
                 variables, maxDegree, options);
+            assert(options.upper>options.lower,'MdeMat:Symbolic:Interval','Polynomial interval bounds must be strictly ordered.');
+            obj.Lower=options.lower;obj.Upper=options.upper;
+            if strcmp(class(obj),'mdemat.common.symbolic.ChebyshevBasis')
+                obj.computeExpressions();
+            end
         end
     end
 
     methods (Access = protected)
-        function obj = initialize(obj, options)
-            % INITIALIZE Initialize optional properties.
-
-            initialize@mdemat.common.symbolic.OrthogonalPolynomialBasis(obj, options);
-            assert(isscalar(options.lower) && isscalar(options.upper) && options.upper > options.lower, ...
-                'MdeMat:Symbolic:Interval', 'Polynomial interval bounds must be ordered scalars.');
-            obj.Lower = options.lower;
-            obj.Upper = options.upper;
-        end
-
         function [a, b, c] = computeCoefficients(~, n)
             % COMPUTECOEFFICIENTS Compute Chebyshev recurrence
             % coefficients.
@@ -80,7 +76,7 @@ classdef ChebyshevBasis < mdemat.common.symbolic.OrthogonalPolynomialBasis
         function normalizer = computeNormalizer(obj, n)
             % COMPUTENORMALIZER Compute Chebyshev normalizer.
 
-            l = obj.Upper - obj.Lower;
+            l = sym(obj.Upper)-sym(obj.Lower);
             if n == 0
                 normalizer = sqrt(2/l) / sqrt(sym(pi));
             else
@@ -94,8 +90,8 @@ classdef ChebyshevBasis < mdemat.common.symbolic.OrthogonalPolynomialBasis
             %   x = transform(x) transforms @a x to the canonical domain
             %   for the specific polynomial family.
 
-            l = obj.Upper - obj.Lower;
-            c = (obj.Upper + obj.Lower) / 2;
+            l = sym(obj.Upper)-sym(obj.Lower);
+            c = (sym(obj.Upper)+sym(obj.Lower))/2;
             x = 2 * (x - c) / l;
         end
     end

@@ -1,201 +1,125 @@
-classdef SeparableGraph < mdemat.data.variable.Separable
-    % SEPARABLEGRAPH Memory-efficient structured graph representation.
-    %
-    %   SeparableGraph provides a memory-efficient representation of
-    %   structured graphs using tensor decomposition concepts. Instead of
-    %   storing all vertices and edges explicitly, it stores projections
-    %   along each dimension as separate Graph objects, enabling efficient
-    %   operations on large structured grids.
-    %
-    %   This representation is most efficient for structured grids where
-    %   connectivity follows a tensor product pattern. Memory usage scales
-    %   as O(sum of factor sizes) rather than O(product of factor sizes).
-    %
-    % See also:
-    %   mdemat.data.variable.Separable, mdemat.data.mesh.Graph
-
-    properties (Dependent)
-        NDims % Number of dimensions
-        NVertices % Vector of vertex counts per dimension
-        NTotalVertices % Total number of vertices in full graph
-        NEdges % Vector of edge counts per dimension
-        NTotalEdges % Total number of edges in full graph
-        Vertices % Cell array of factor vertex coordinates
-        Edges % Cell array of factor edge connections
+classdef SeparableGraph
+    % SEPARABLEGRAPH Cartesian product of ordered embedded factor graphs.
+    %   Stores numeric axis vertices/edges directly. Product edge identity
+    %   includes the selected factor axis, factor edge, and other vertices;
+    %   loops/parallel edges remain distinct. This is not a tensor low rank.
+    properties (SetAccess = private)
+        Vertices
+        Edges
     end
-
+    properties (Dependent)
+        NDims
+        NVertices
+        NEdges
+        NTotalVertices
+        NTotalEdges
+    end
     methods
-        function obj = SeparableGraph(V, E)
-            % SEPARABLEGRAPH Constructor for SeparableGraph.
-            %
-            %   obj = SeparableGraph(V, E) creates a separable graph from
-            %   factor vertex coordinates @a V and edge connectivity @a E arrays.
 
-            arguments
-                V {mustBeNonempty, mustBeA(V, 'cell')}
-                E {mustBeNonempty, mustBeA(E, 'cell')}
+        function obj = SeparableGraph(vertices, edges)
+            assert(iscell(vertices) && isvector(vertices) && ~isempty(vertices) && ...
+                   iscell(edges) && isvector(edges) && numel(vertices) == numel(edges), ...
+                   'mdemat:data:mesh:SeparableGraph:DimensionMismatch', 'Require matching nonempty factor cells.');
+            vertices = vertices(:).';
+            edges = edges(:).';
+            for k = 1:numel(vertices)
+                assert(isnumeric(vertices{k}) && isreal(vertices{k}) && ...
+                       (isvector(vertices{k}) || isempty(vertices{k})) && all(isfinite(vertices{k})), ...
+                       'mdemat:data:mesh:SeparableGraph:InvalidVertices', 'Each factor stores finite real scalar coordinates.');
+                e = edges{k};
+                assert(isnumeric(e) && isreal(e) && ismatrix(e) && size(e, 2) == 2, ...
+                       'mdemat:data:mesh:SeparableGraph:InvalidEdges', 'Factor edges require two endpoint columns.');
+                assert(all(isfinite(e), 'all') && all(e == fix(e), 'all') && ...
+                       all(e >= 1 & e <= numel(vertices{k}), 'all'), ...
+                       'mdemat:data:mesh:SeparableGraph:InvalidEdgeIndices', 'Invalid factor endpoint IDs.');
+                vertices{k} = vertices{k}(:);
+                edges{k} = e;
             end
-
-            assert(all(length(V) == length(E), 'all'), ...
-                'mdemat:data:mesh:SeparableGraph:DimensionMismatch', ...
-                '%s', 'Vertices and edges must have the same dimension');
-
-            factors = cell(1, length(V));
-            for i = 1:length(V)
-                v = V{i};
-                e = E{i};
-                assert( ...
-                    all(isvector(v) && isnumeric(v), 'all'), ...
-                    'mdemat:data:mesh:SeparableGraph:InvalidVertices', ...
-                    '%s', 'Each entry in vertices must be a numeric vector');
-
-                assert( ...
-                    all(ismatrix(e) && isnumeric(e) && size(e, 2) == 2, 'all'), ...
-                    'mdemat:data:mesh:SeparableGraph:InvalidEdges', ...
-                    '%s', 'Each entry in edges must be a numeric matrix with 2 columns');
-
-                n = length(v);
-                assert(all(isreal(e) && all(isfinite(e(:))) && ...
-                    all(e(:) == fix(e(:))) && all(e(:) <= n & e(:) >= 1), 'all'), ...
-                    'mdemat:data:mesh:SeparableGraph:InvalidEdgeIndices', ...
-                    '%s', 'Edge indices must reference valid vertices.');
-
-                factors{i} = mdemat.data.mesh.Graph(v(:), e);
-            end
-
-            obj@mdemat.data.variable.Separable(factors=factors);
+            obj.Vertices = vertices;
+            obj.Edges = edges;
+            assert(obj.NTotalVertices <= flintmax && obj.NTotalEdges <= flintmax, ...
+                   'mdemat:data:mesh:SeparableGraph:Capacity', 'Product IDs exceed exact integer range.');
         end
 
         function n = get.NDims(obj)
-            % GET.NDIMS Get the number of dimensions.
-
-            n = length(obj.Factors);
+            n = numel(obj.Vertices);
         end
 
         function n = get.NVertices(obj)
-            % GET.NVERTICES Get vertex counts per dimension.
-
-            n = arrayfun(@(x) x.NVertices, obj.Factors);
-        end
-
-        function n = get.NTotalVertices(obj)
-            % GET.NTOTALVERTICES Get total number of vertices.
-
-            n = prod(obj.NVertices);
+            n = cellfun(@numel, obj.Vertices);
         end
 
         function n = get.NEdges(obj)
-            % GET.NEDGES Get edge counts per dimension.
+            n = cellfun(@(x) size(x, 1), obj.Edges);
+        end
 
-            n = arrayfun(@(x) x.NEdges, obj.Factors);
+        function n = get.NTotalVertices(obj)
+            n = prod(obj.NVertices);
         end
 
         function n = get.NTotalEdges(obj)
-            % GET.NTOTALEDGES Get total number of edges.
-
-            m = obj.NVertices;
-            n = sum(obj.NEdges.*prod(m)./m);
+            counts = obj.NVertices;
+            edges = obj.NEdges;
+            n = 0;
+            for k = 1:obj.NDims
+                n = n + edges(k) * prod(counts([1:k - 1, k + 1:end]));
+            end
         end
 
-        function V = get.Vertices(obj)
-            % GET.VERTICES Get factor vertex coordinates.
-
-            V = arrayfun(@(g) g.Vertices, obj.Factors, 'Un', 0);
-        end
-
-        function E = get.Edges(obj)
-            % GET.EDGES Get factor edge connectivity.
-
-            E = arrayfun(@(g) g.Edges, obj.Factors, 'Un', 0);
-        end
-
-        function G = full(obj)
-            % FULL Expand to full Graph representation.
-            %
-            %   G = full(obj) expands the separable representation to
-            %   a complete Graph object containing all vertices and edges
-            %   in the tensor product structure.
-
+        function graph = full(obj, options)
+            % FULL Explicit expansion with allocation budgets and F ordering.
             arguments
                 obj mdemat.data.mesh.SeparableGraph
+                options.maxVertices (1, 1) double {mustBeNonnegative, mustBeFinite} = 1e6
+                options.maxEdges (1, 1) double {mustBeNonnegative, mustBeFinite} = 2e6
+                options.maxBytes (1, 1) double {mustBePositive, mustBeFinite} = 512 * 2^20
             end
-
-            V = obj.getFullVertices();
-            E = obj.getFullEdges();
-            G = mdemat.data.mesh.Graph(V, E);
-        end
-    end
-
-    methods (Access = protected)
-        function V = getFullVertices(obj)
-            % GETFULLVERTICES Generate full vertex array.
-
-            V = obj.Vertices;
-            [V{:}] = ndgrid(V{:});
-            V = cellfun(@(x) x(:), V, 'Un', 0);
-            V = cat(2, V{:});
-        end
-
-        function E = getFullEdges(obj)
-            % GETFULLEDGES Generate full edge connectivity matrix.
-
-            D = obj.NDims;
-
-            if D == 1
-                E = obj.Factors(1).Edges;
-                return;
+            nv = obj.NTotalVertices;
+            ne = obj.NTotalEdges;
+            d = obj.NDims;
+            assert(nv <= options.maxVertices && ne <= options.maxEdges && ...
+                   8 * (nv * d + 2 * ne) <= options.maxBytes, ...
+                   'mdemat:data:mesh:SeparableGraph:ExpansionBudget', 'Explicit graph exceeds its allocation budget.');
+            if nv == 0
+                graph = mdemat.data.mesh.Graph(zeros(0, d), zeros(0, 2));
+                return
             end
-
-            N = obj.NVertices;
-            indexer = mdemat.data.index.MultiIndexer(shape=N);
-
-            E = zeros(obj.NTotalEdges, 2);
-            iEdge = 0;
-            for d = 1:D
-                factorEdges = obj.Factors(d).Edges;
-                nFactorEdges = size(factorEdges, 1);
-
-                if nFactorEdges == 0
-                    continue;
+            counts = obj.NVertices;
+            strides = [1, cumprod(counts(1:end - 1))];
+            % Allocate the product once, not d complete NDGRID arrays plus
+            % their concatenation. Concatenated scalar representatives retain
+            % the original mixed numeric-class promotion of CELL2MAT.
+            prototype = cellfun(@(v) v(1), obj.Vertices, 'UniformOutput', false);
+            prototype = [prototype{:}];
+            vertices = zeros(nv, d, 'like', prototype);
+            for k = 1:d
+                column = repelem(obj.Vertices{k}, strides(k));
+                vertices(:, k) = repmat(column, nv/numel(column), 1);
+            end
+            edges = zeros(ne, 2);
+            offset = 0;
+            for k = 1:d
+                factor = double(obj.Edges{k});
+                if isempty(factor), continue; end
+                others = [1:k - 1, k + 1:d];
+                % Expand the remaining factors directly in F order. Only
+                % one column is live, rather than an nOther-by-(d-1) index
+                % table. Product edge identity stays axis/edge/other-vertex.
+                base = 1;
+                for axis = others
+                    shifted = base + (0:counts(axis)-1)*strides(axis);
+                    base = shifted(:);
                 end
-
-                I = 1:D;
-                I(d) = [];
-                S = N(I);
-                P = prod(S);
-                batchSize = min(10000, P);
-
-                for batchStart = 1:batchSize:P
-                    batchEnd = min(batchStart+batchSize-1, P);
-                    batchSize = batchEnd - batchStart + 1;
-
-                    indexer2 = mdemat.data.index.MultiIndexer(shape=S);
-                    L = (batchStart:batchEnd)';
-                    M = indexer2.linearToMulti(L);
-
-                    for e = 1:nFactorEdges
-                        v1 = factorEdges(e, 1);
-                        v2 = factorEdges(e, 2);
-
-                        newEdges = zeros(batchSize, 2);
-
-                        for j = 1:batchSize
-                            idx1 = ones(1, D);
-                            idx2 = ones(1, D);
-                            idx1(I) = M(j, :);
-                            idx2(I) = M(j, :);
-                            idx1(d) = v1;
-                            idx2(d) = v2;
-                            L1 = indexer.multiToLinear(idx1);
-                            L2 = indexer.multiToLinear(idx2);
-                            newEdges(j, :) = [L1, L2];
-                        end
-
-                        E(iEdge+1:iEdge+batchSize, :) = newEdges;
-                        iEdge = iEdge + batchSize;
-                    end
+                % Endpoint IDs are exact doubles even if factors use a
+                % small integer class; global IDs must never saturate.
+                for e = 1:size(factor, 1)
+                    rows = offset + (1:numel(base));
+                    edges(rows, :) = base + (factor(e, :) - 1) * strides(k);
+                    offset = offset + numel(base);
                 end
             end
+            graph = mdemat.data.mesh.Graph(vertices, edges);
         end
+
     end
 end

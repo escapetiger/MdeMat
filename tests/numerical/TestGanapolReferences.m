@@ -2,8 +2,8 @@ classdef TestGanapolReferences < matlab.unittest.TestCase
     methods (TestClassSetup)
         function enableIndependentReference(test)
             root = fileparts(fileparts(fileparts(mfilename('fullpath'))));
-            test.applyFixture(matlab.unittest.fixtures.PathFixture(fullfile(root, 'benchmarks', 'ganapol')));
-            test.applyFixture(matlab.unittest.fixtures.PathFixture(fullfile(root, 'benchmarks', 'ganapol', 'utils')));
+            test.applyFixture(matlab.unittest.fixtures.PathFixture(fullfile(root, 'third_party','ganapol')));
+            test.applyFixture(matlab.unittest.fixtures.PathFixture(fullfile(root, 'third_party','ganapol', 'utils')));
         end
     end
     methods (Test)
@@ -31,7 +31,8 @@ classdef TestGanapolReferences < matlab.unittest.TestCase
         end
         function originalFourierDriverMatchesAnalyticTransforms(test)
             originalPath = path;
-            result = ex_cifft();
+            record = ganapolFourierStudy();
+            result = record.Details.Reference;
             test.verifySize(result.Computed, [1, 9]);
             test.verifyTrue(all(isfinite(result.Computed)));
             exact = [pi*exp(-0.1)/2, atan(2), pi/(4*cosh(pi)), ...
@@ -83,11 +84,26 @@ classdef TestGanapolReferences < matlab.unittest.TestCase
                 'cylinder_isotropic_source_vc'};
             for index = 1:numel(drivers)
                 name = drivers{index};
-                output = fullfile(folder.Folder, [name, '.json']);
-                result = feval(['ex_og1d_', name], Plot=false, MaxPoints=2, OutputFile=output);
+                entries = {'ganapolPlaneIsotropicStudy','ganapolPlaneBeamScatteringStudy', ...
+                    'ganapolPlaneBeamInteractionStudy','ganapolPlaneBeamDirectionStudy', ...
+                    'ganapolPlaneStepStudy','ganapolSphereIsotropicStudy','ganapolCylinderIsotropicStudy'};
+                output = fullfile(folder.Folder,name);
+                record = feval(entries{index},outputDirectory=output, ...
+                    research=struct('study',struct('maxPoints',2)));
+                result = record.Details.Reference;
+                test.verifyEqual(record.Version,'1.0.0');
+                test.verifyEqual(record.MeshType,"notApplicable");
+                test.verifyEmpty(record.State);
+                test.verifyEqual(record.Solution,result.Flux);
+                test.verifyEqual(height(record.Tables.Flux),numel(result.Flux));
+                % In particular the cylinder's one-value scattering scan
+                % must retain column samples, not scalar-repelem rows.
+                test.verifySize(record.Tables.Flux.Scan,[numel(result.Flux),1]);
+                test.verifySize(record.Tables.Flux.Value,[numel(result.Flux),1]);
                 test.verifySize(result.Flux, [numel(result.Flux(:, 1)), 2]);
                 test.verifyTrue(all(isfinite(result.Flux(:, 2))));
-                test.verifyEqual(mdemat.tools.io.readRecord(output), result);
+                test.verifyEqual(mdemat.utils.io.readRecord(record.Manifest.ReferenceFile),result);
+                test.verifyEqual(mdemat.utils.io.readTables(record.Manifest.ManifestFile),record.Tables);
                 if contains(name, 'cylinder')
                     test.verifyEqual(result.Flux(:, 1), Inf);
                     continue; % The original repository contains no cylinder MAT fixture.
@@ -102,7 +118,7 @@ classdef TestGanapolReferences < matlab.unittest.TestCase
                 if strcmp(name, 'plane_beam_source_vmu')
                     variables{end+1} = 'mu0';
                 end
-                data = load(fullfile(root, 'benchmarks', 'ganapol', filename), variables{:});
+                data = load(fullfile(root, 'third_party','ganapol', filename), variables{:});
                 test.verifyEqual(result.Points, data.x(1:2));
                 test.verifyEqual(result.ScatteringRatio, data.c);
                 test.verifyEqual(result.Phase, data.fs);
@@ -124,6 +140,29 @@ classdef TestGanapolReferences < matlab.unittest.TestCase
             end
             test.verifyEqual(findall(groot, 'Type', 'figure'), figures);
             test.verifyEqual(path, originalPath);
+        end
+        function driverPoliciesRemainLocalAndRejectUnsupportedPatchesBeforeWork(test)
+            entries=["ganapolPlaneIsotropicStudy","ganapolPlaneBeamScatteringStudy", ...
+                "ganapolPlaneBeamInteractionStudy","ganapolPlaneBeamDirectionStudy", ...
+                "ganapolPlaneStepStudy","ganapolSphereIsotropicStudy", ...
+                "ganapolCylinderIsotropicStudy","ganapolFourierStudy"];
+            originalPath=path;originalDirectory=pwd;figures=findall(groot,'Type','figure');
+            for entry=entries
+                factory=str2func(entry);
+                test.verifyError(@()factory(research=struct('config',struct('unused',1))), ...
+                    'mdemat:ganapol:ResearchOptions');
+                test.verifyError(@()factory(smoke=true,research=struct('study',struct())), ...
+                    'mdemat:execution:ResearchSmokeConflict');
+                if entry=="ganapolFourierStudy"
+                    test.verifyError(@()factory(research=struct('study',struct('maxPoints',1))), ...
+                        'mdemat:execution:ResearchOptions');
+                else
+                    test.verifyError(@()factory(research=struct('study',struct('maxPoints',.5))), ...
+                        'mdemat:ganapol:Sampling');
+                end
+            end
+            test.verifyEqual(path,originalPath);test.verifyEqual(pwd,originalDirectory);
+            test.verifyEqual(findall(groot,'Type','figure'),figures);
         end
         function scatteringCylinderMatchesIndependentContinuousSpectrum(test)
             radius = 0.8;

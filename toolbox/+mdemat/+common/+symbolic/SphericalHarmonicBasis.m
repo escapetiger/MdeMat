@@ -1,4 +1,4 @@
-classdef SphericalHarmonicBasis < mdemat.common.symbolic.SymbolicFunction
+classdef SphericalHarmonicBasis < mdemat.data.function.SymbolicFunction
     % SPHERICALHARMONICBASIS Spherical harmonic orthogonal basis functions.
     %
     %   SphericalHarmonicBasis generates spherical harmonic basis functions
@@ -11,9 +11,9 @@ classdef SphericalHarmonicBasis < mdemat.common.symbolic.SymbolicFunction
     %   N_lm = sqrt((2*l+1)/(4*pi)*(l-m)!/(l+m)!).
     %
     % See also:
-    %   mdemat.common.symbolic.SymbolicFunction, mdemat.common.symbolic.FourierBasis
+    %   mdemat.data.function.SymbolicFunction, mdemat.common.symbolic.FourierBasis
 
-    properties
+    properties (SetAccess = protected)
         MaxDegree % Maximum degree l
         IsNormalized % Flag for orthonormal basis functions
     end
@@ -33,104 +33,59 @@ classdef SphericalHarmonicBasis < mdemat.common.symbolic.SymbolicFunction
 
             arguments
                 variables {mustBeA(variables, 'sym'), mustBeNonempty}
-                maxDegree (1, 1) {mustBeNonnegative, mustBeInteger}
-                options.isNormalized (1, 1) {mustBeNumericOrLogical} = false
+                maxDegree (1, 1) double {mustBeFinite, mustBeNonnegative, mustBeInteger}
+                options.isNormalized (1, 1) logical = false
+                options.maxModes (1, 1) double {mustBeFinite, mustBePositive, mustBeInteger} = 4096
             end
 
             assert(all(numel(variables) == 2, 'all'), 'mdemat:common:symbolic:SphericalHarmonicBasis:InvalidInput', ...
                 '%s', 'Spherical harmonics require the variables [mu; phi].');
-            obj = obj@mdemat.common.symbolic.SymbolicFunction(variables);
+            obj = obj@mdemat.data.function.SymbolicFunction(variables);
+            assert((maxDegree+1)^2 <= options.maxModes, 'mdemat:symbolic:GenerationBudget', ...
+                'Symbolic generation exceeds maxModes; raise the explicit budget if intended.');
             obj.MaxDegree = maxDegree;
             obj.IsNormalized = options.isNormalized;
-            obj.computeExpressions();
+            % A derived constructor generates after its own parameters exist.
+            if strcmp(class(obj),'mdemat.common.symbolic.SphericalHarmonicBasis')
+                obj.computeExpressions();
+            end
         end
     end
 
-    methods (Access = private)
+    methods (Access = protected)
         function computeExpressions(obj)
-            % COMPUTEEXPRESSIONS Compute spherical harmonic basis function
-            % expressions.
-
-            obj.Expressions = repmat(sym([]), (obj.MaxDegree + 1)^2, 1);
-
-            mu = obj.Variables(1);
-            phi = obj.Variables(2);
-
-            idx = 1;
-
-            for l = 0:obj.MaxDegree
-                for m = 0:l
-                    if m == 0
-                        expr = obj.computeSphericalHarmonic(mu, phi, l, 0);
-                        if obj.IsNormalized
-                            normalizer = sqrt((2 * l + 1)/(4 * sym(pi))* ...
-                                factorial(l-abs(m))/factorial(l+abs(m)));
-                            expr = simplify(normalizer*expr);
-                        end
-                        obj.Expressions(idx) = expr;
-                        idx = idx + 1;
-                    else
-                        expr1 = obj.computeSphericalHarmonic(mu, phi, l, m);
-                        expr2 = obj.computeSphericalHarmonic(mu, phi, l, -m);
-                        if obj.IsNormalized
-                            normalizer = sqrt((2 * l + 1)/(2 * sym(pi))* ...
-                                factorial(l-abs(m))/factorial(l+abs(m)));
-                            expr1 = simplify(normalizer*expr1);
-                            expr2 = simplify(normalizer*expr2);
-                        end
-                        obj.Expressions(idx) = (-1)^m * expr1;
-                        obj.Expressions(idx+1) = (-1)^m * expr2;
-                        idx = idx + 2;
+            mu = obj.Variables(1); phi = obj.Variables(2);
+            polynomials = sym(zeros(obj.MaxDegree+1, 1));
+            polynomials(1) = sym(1);
+            previous = sym(0);
+            for degree = 0:obj.MaxDegree-1
+                current = polynomials(degree+1);
+                polynomials(degree+2) = expand(((2*degree+1)*mu*current-degree*previous)/sym(degree+1));
+                previous = current;
+            end
+            expressions = sym(zeros((obj.MaxDegree+1)^2, 1));
+            index = 1;
+            for degree = 0:obj.MaxDegree
+                polynomial = polynomials(degree+1);
+                normalizer = sym(1);
+                if obj.IsNormalized, normalizer = sqrt((2*degree+1)/(4*sym(pi))); end
+                expressions(index) = normalizer*polynomial;
+                index = index+1;
+                for azimuth = 1:degree
+                    % Positive associated function: Condon--Shortley phases
+                    % cancel in this project's real cosine/sine convention.
+                    associated = (1-mu^2)^(sym(azimuth)/2)*diff(polynomial, mu, azimuth);
+                    normalizer = sym(1);
+                    if obj.IsNormalized
+                        normalizer = sqrt((2*degree+1)/(2*sym(pi))* ...
+                            factorial(sym(degree-azimuth))/factorial(sym(degree+azimuth)));
                     end
+                    expressions(index) = simplify(normalizer*associated*cos(azimuth*phi));
+                    expressions(index+1) = simplify(normalizer*associated*sin(azimuth*phi));
+                    index = index+2;
                 end
             end
-        end
-
-        function harmonic = computeSphericalHarmonic(obj, mu, phi, l, m)
-            % COMPUTESPHERICALHARMONIC Compute spherical harmonic
-            % Y_l^m(mu, phi).
-
-            p = obj.computeAssociatedLegendre(mu, l, abs(m));
-
-            if m > 0
-                f = cos(m * phi);
-            elseif m < 0
-                f = sin(abs(m)*phi);
-            else
-                f = sym(1);
-            end
-
-            harmonic = simplify(p*f);
-        end
-
-        function p = computeAssociatedLegendre(obj, mu, l, m)
-            % COMPUTEASSOCIATEDLEGENDRE Compute associated Legendre
-            % polynomial P_l^m(mu).
-
-            if m == 0
-                p = obj.computeLegendre(mu, l);
-            else
-                p = obj.computeLegendre(mu, l);
-                p = (-1)^m * (1 - mu^2)^(m / 2) * diff(p, mu, m);
-                p = simplify(p);
-                p = horner(p);
-            end
-        end
-
-        function p = computeLegendre(obj, mu, n)
-            % COMPUTELEGENDRE Compute Legendre polynomial P_n(mu).
-
-            if n == 0
-                p = sym(1);
-            elseif n == 1
-                p = mu;
-            else
-                p1 = obj.computeLegendre(mu, n-1);
-                p2 = obj.computeLegendre(mu, n-2);
-                p = ((2 * n - 1) * mu * p1 - (n - 1) * p2) / n;
-                p = simplify(p);
-                p = horner(p);
-            end
+            obj.Expressions = expressions;
         end
     end
 end

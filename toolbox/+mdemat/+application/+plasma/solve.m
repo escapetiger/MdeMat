@@ -3,10 +3,12 @@ function [result, scheme] = solve(record, options)
 %   Both APDGHS and DGHS use their original initialization, Poisson coupling,
 %   linear/collisional and nonlinear splitting, filtering and diagnostics.
 %   observe and callback are optional explicit compute-time capabilities.
+%   runtime=struct(...) explicitly enables execution reporting; defaults are silent.
 arguments
     record (1, 1) struct
     options.observe = []
     options.callback = []
+    options.runtime (1, 1) {mdemat.utils.analyze.mustBeProgressSource} = struct()
     options.maxSteps (1, 1) {mustBePositive, mustBeInteger} = 1000000
 end
 fields = {'schemaVersion'; 'model'; 'spatialSpace'; 'velocitySpace'; ...
@@ -20,13 +22,16 @@ record = mdemat.application.plasma.problem(record.spatialSpace, record.velocityS
 config = record.config;
 config.ic = record.initial;
 config.nh = record.velocitySpace.NDofs;
-config.xBasisType = record.spatialSpace.Element.Approximator.Type;
+config.xBasisType = record.spatialSpace.Element.RepresentationType;
+if record.spatialSpace.Element.Family=="Lagrange"
+    config.xBasisType = 'nodal';
+end
 config.xBasisOrder = record.spatialSpace.NLocalDofs;
 config.tFinal = record.finalTime;
 config.dt = record.timeStep;
 config.cfl = [];
 if ~isfield(config, 'T0')
-    config.T0 = record.velocitySpace.Element.Approximator.Basis.Rhs.Temperature;
+    config.T0 = record.velocitySpace.Basis.Rhs.Temperature;
 end
 switch record.method
     case 'ap'
@@ -36,6 +41,6 @@ switch record.method
         scheme = mdemat.application.plasma.DghsScheme(config=config);
         state = mdemat.application.plasma.HermiteState(record.spatialSpace, record.velocitySpace);
 end
-result = mdemat.internal.execution.compute(scheme, state, observe=options.observe, ...
-    callback=options.callback, maxSteps=options.maxSteps);
+result = mdemat.custom.execution.compute(scheme, state, observe=options.observe, ...
+    callback=options.callback, runtime=options.runtime, maxSteps=options.maxSteps);
 end

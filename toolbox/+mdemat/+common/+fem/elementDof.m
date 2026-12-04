@@ -1,0 +1,6 @@
+function dof = elementDof(dimension,entityIndex,slot,kind,ndims)
+%ELEMENTDOF Uniform numeric dual descriptor used by all element recipes.
+dof=struct('EntityDimension',dimension,'EntityIndex',entityIndex,'Slot',slot, ...
+    'Kind',string(kind),'EntityCoordinates',[],'DerivativeOrders',zeros(1,ndims), ...
+    'TestExponents',[],'TestCoefficients',[],'Variant',"");
+end

@@ -1,4 +1,4 @@
-classdef (Abstract) OrthogonalPolynomialBasis < mdemat.common.symbolic.SymbolicFunction
+classdef (Abstract) OrthogonalPolynomialBasis < mdemat.data.function.SymbolicFunction
     % ORTHOGONALPOLYNOMIALBASIS Abstract base class for orthogonal
     % polynomial basis functions.
     %
@@ -19,7 +19,7 @@ classdef (Abstract) OrthogonalPolynomialBasis < mdemat.common.symbolic.SymbolicF
     %   mdemat.common.symbolic.LegendreBasis, mdemat.common.symbolic.ChebyshevBasis,
     %   mdemat.common.symbolic.HermiteBasis
 
-    properties
+    properties (SetAccess = protected)
         MaxDegree % Maximum polynomial degree
         IsNormalized % Flag for orthonormal basis functions
         IsMonic % Flag for monic polynomials
@@ -36,33 +36,31 @@ classdef (Abstract) OrthogonalPolynomialBasis < mdemat.common.symbolic.SymbolicF
 
             arguments
                 variables {mustBeA(variables, 'sym')}
-                maxDegree {mustBeNonnegative, mustBeInteger}
+                maxDegree (1, 1) double {mustBeFinite, mustBeNonnegative, mustBeInteger}
                 options struct = struct()
             end
 
-            obj = obj@mdemat.common.symbolic.SymbolicFunction(variables);
+            assert(isscalar(variables), 'mdemat:symbolic:Variables', 'This basis requires exactly one symbolic variable.');
+            obj = obj@mdemat.data.function.SymbolicFunction(variables);
+            if ~isfield(options, 'maxModes'), options.maxModes = 513; end
+            assert(maxDegree+1 <= options.maxModes, 'mdemat:symbolic:GenerationBudget', ...
+                'Polynomial generation exceeds maxModes; raise the explicit budget if intended.');
             obj.MaxDegree = maxDegree;
-            obj.initialize(options);
-            obj.computeExpressions();
-        end
-    end
-
-    methods (Access = protected)
-        function obj = initialize(obj, options)
-            % INITIALIZE Initialize optional properties.
-
             obj.IsNormalized = options.isNormalized;
             obj.IsMonic = options.isMonic;
             assert(isscalar(obj.IsMonic) && isscalar(obj.IsNormalized) && ...
                 ~(obj.IsMonic && obj.IsNormalized), 'MdeMat:Symbolic:Normalization', ...
                 'Choose either monic or orthonormal polynomials; both are not generally compatible.');
+            % Concrete definitions generate after their own parameters exist.
+            % A derived leaf explicitly calls computeExpressions at its end.
         end
+    end
 
+    methods (Access = protected)
         function computeExpressions(obj)
             % COMPUTEEXPRESSIONS Generate polynomial basis function
             % expressions using recursion.
 
-            obj.Expressions = repmat(sym([]), obj.MaxDegree+1, 1);
             x = obj.Variables(1);
             x = obj.transform(x);
             canonical = sym('mdematCanonicalCoordinate');
@@ -70,27 +68,28 @@ classdef (Abstract) OrthogonalPolynomialBasis < mdemat.common.symbolic.SymbolicF
                 canonical = sym([char(canonical),'_']);
             end
 
-            for n = 0:obj.MaxDegree
-                p = obj.recursion(canonical, n);
-
-                if obj.IsMonic
-                    c = sym2poly(obj.recursion(x,n));
-                    p = p / c(1);
+            polynomials = sym(zeros(obj.MaxDegree+1, 1));
+            polynomials(1) = sym(1);
+            for degree = 0:obj.MaxDegree-1
+                [a, b, c] = obj.computeCoefficients(sym(degree));
+                polynomials(degree+2) = expand((a*canonical+b)*polynomials(degree+1));
+                if degree > 0
+                    polynomials(degree+2) = expand(polynomials(degree+2)+c*polynomials(degree));
                 end
-
-                if obj.IsNormalized
-                    normalizer = obj.computeNormalizer(n);
-                    expr = simplify(normalizer*p);
-                else
-                    expr = simplify(p);
-                end
-
-                % Horner in the canonical coordinate before substitution.
-                % Expanding around physical zero loses accuracy on shifted
-                % intervals through cancellation of large coefficients.
-                expr = horner(simplify(expr));
-                obj.Expressions(n+1) = subs(expr,canonical,x);
             end
+            expressions = sym(zeros(obj.MaxDegree+1, 1));
+            for n = 0:obj.MaxDegree
+                polynomial = polynomials(n+1);
+                if obj.IsMonic
+                    physical = expand(subs(polynomial, canonical, x));
+                    leading = coeffs(physical, obj.Variables(1), 'All');
+                    polynomial = polynomial/leading(1);
+                elseif obj.IsNormalized
+                    polynomial = obj.computeNormalizer(sym(n))*polynomial;
+                end
+                expressions(n+1) = subs(horner(simplify(polynomial)), canonical, x);
+            end
+            obj.Expressions = expressions;
         end
 
         function p = recursion(obj, x, n)
@@ -100,16 +99,11 @@ classdef (Abstract) OrthogonalPolynomialBasis < mdemat.common.symbolic.SymbolicF
             %   p = recursion(x, n) computes the nth orthogonal polynomial
             %   using the recurrence coefficients defined by subclasses.
 
-            if n == 0
-                p = sym(1);
-            elseif n == 1
-                [a0, b0, ~] = obj.computeCoefficients(0);
-                p = a0 * x + b0;
-            else
-                [an1, bn1, cn1] = obj.computeCoefficients(n-1);
-                p1 = obj.recursion(x, n-1);
-                p2 = obj.recursion(x, n-2);
-                p = (an1 * x + bn1) * p1 + cn1 * p2;
+            previous = sym(0); p = sym(1);
+            for degree = 0:n-1
+                [a, b, c] = obj.computeCoefficients(sym(degree));
+                next = expand((a*x+b)*p+c*previous);
+                previous = p; p = next;
             end
         end
 

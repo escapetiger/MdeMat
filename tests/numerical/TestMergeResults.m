@@ -8,6 +8,32 @@ classdef TestMergeResults < matlab.unittest.TestCase
     end
 
     methods (Test)
+        function currentManifestsRetainExactRowsAndScientificSourceIdentity(testCase)
+            testCase.applyFixture(matlab.unittest.fixtures.WorkingFolderFixture);
+            input=fullfile(pwd,'input'); output=fullfile(pwd,'merged');
+            for index=1:2
+                values=table([2;1],[index;index+0.5],'VariableNames',{'level','error'});
+                values.Properties.UserData=struct('Defined',[false;true],'Finite',[false;true]);
+                mdemat.utils.io.writeTables(input,struct('L2',values),prefix="source"+index, ...
+                    metadata=struct('Epsilon',10^(1-index),'Tau0',3),createDirectory=true);
+            end
+            mergePlasmaResults(input,output,'tau0');
+            files=dir(fullfile(output,'*_manifest.json'));
+            testCase.assertNumElements(files,1);
+            merged=mdemat.utils.io.readTables(fullfile(output,files.name));
+            testCase.verifyEqual(merged.epsilon,[1;1;0.1;0.1]);
+            testCase.verifyEqual(merged.level,[2;1;2;1]);
+            testCase.verifyEqual(merged.error,[1;1.5;2;2.5]);
+            testCase.verifyNumElements(merged.Properties.UserData.Sources,2);
+            testCase.verifyEqual(merged.Properties.UserData.Sources{1}.UserData.Defined,[false;true]);
+            testCase.verifyError(@()mergePlasmaResults(input,output,'tau0'),'mdemat:examples:FileExists');
+            mergePlasmaResults(input,output,'tau0',overwrite=true);
+            noMatch=fullfile(pwd,'no-match'); mkdir(noMatch);
+            absent=fullfile(pwd,'must-not-exist');
+            mergePlasmaResults(noMatch,absent,'metric');
+            testCase.verifyFalse(isfolder(absent));
+        end
+
         function allGroupingModesRetainRowsParametersAndHistoricalNames(testCase)
             testCase.applyFixture(matlab.unittest.fixtures.WorkingFolderFixture);
             input = fullfile(pwd, 'input');
@@ -30,9 +56,9 @@ classdef TestMergeResults < matlab.unittest.TestCase
             tauDirectory = fullfile(pwd, 'by-tau');
             epsilonDirectory = fullfile(pwd, 'by-epsilon');
             metricDirectory = fullfile(pwd, 'by-metric');
-            mergeResults(input, tauDirectory, 'tau0');
-            mergeResults(input, epsilonDirectory, 'epsilon');
-            mergeResults(input, metricDirectory, 'metric');
+            mergePlasmaResults(input, tauDirectory, 'tau0');
+            mergePlasmaResults(input, epsilonDirectory, 'epsilon');
+            mergePlasmaResults(input, metricDirectory, 'metric');
 
             for tau0 = [0.1, 1]
                 file = sprintf('LDI_FDGHS2_mass_tau0%.0e_merged.csv', tau0);
@@ -67,10 +93,10 @@ classdef TestMergeResults < matlab.unittest.TestCase
 
             for group = ["tau0", "epsilon", "metric"]
                 directory = fullfile(pwd, "by-"+group+"-overwrite");
-                mergeResults(input, directory, group);
-                testCase.verifyError(@() mergeResults(input, directory, group), ...
+                mergePlasmaResults(input, directory, group);
+                testCase.verifyError(@() mergePlasmaResults(input, directory, group), ...
                     'mdemat:examples:FileExists');
-                mergeResults(input, directory, group, Overwrite=true);
+                mergePlasmaResults(input, directory, group, overwrite=true);
             end
         end
     end

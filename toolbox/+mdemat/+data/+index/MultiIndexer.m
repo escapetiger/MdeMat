@@ -1,225 +1,172 @@
-classdef MultiIndexer < mdemat.data.index.Indexer
-    % MULTIINDEXER Indexers handling multi-dimensional indexing.
-    %
-    %   MultiIndexer generates multi-indices for tensor operations and
-    %   provides methods to convert between multi-indices and linear
-    %   indices. Supports both column-major ('F') and row-major ('C')
-    %   storage orders with various boundary conditions for index
-    %   conversion.
-    %
-    % See also:
-    %   mdemat.data.index.Indexer, mdemat.data.index.CachedMultiIndexer
-
-    properties
+classdef MultiIndexer
+    %MULTIINDEXER Fixed one-based tensor index map, in F or C order.
+    %   MultiIndexer(shape=s,style='F') is a value with immutable shape and
+    %   strides. F order varies axis 1 fastest; C order varies the last axis
+    %   fastest. Explicit expansion has a configurable working-byte budget.
+    properties (SetAccess = private)
+        Shape
+        Style
+    end
+    properties (Dependent)
+        NDims
+    end
+    properties (Constant)
         ValidPads = {'empty', 'wrap', 'edge', 'reflect', 'symmetric'}
     end
-
-    properties
-        Shape % Tensor dimensions as row vector of positive integers
+    properties (Access = private)
+        Strides
+        Count
     end
-
-    properties (Dependent)
-        NDims % Number of dimensions, derived from Shape
-    end
-
-    properties (Access = protected)
-        Strides % Tensor strides for linear index computation
-    end
-
     methods
         function obj = MultiIndexer(options)
-            % MULTIINDEXER Construct an instance of MultiIndexer.
-            %
-            %   obj = MultiIndexer() creates empty MultiIndexer.
-            %
-            %   obj = MultiIndexer(Name=Value) creates with specified
-            %   options.
-
             arguments
-                options.shape(1, :) {mustBeInteger, mustBePositive} = []
-                options.style{mustBeTextScalar} = 'F'
+                options.shape (1, :) {mustBeNumeric, mustBeReal, mustBeFinite, mustBeInteger, mustBePositive} = []
+                options.style {mustBeMember(options.style, {'F', 'C'})} = 'F'
             end
-
-            obj@mdemat.data.index.Indexer(style = options.style);
-            obj.setShape(options.shape);
-        end
-
-        function n = get.NDims(obj)
-            % GET.NDIMS Returns the value of the dependent property
-            % 'NDims'.
-
-            n = length(obj.Shape);
-        end
-
-        function obj = setShape(obj, shape)
-            % SETSHAPE Set tensor shape and stride for indexer.
-
-            arguments
-                obj mdemat.data.index.MultiIndexer
-                shape(1, :) {mustBeInteger, mustBePositive}
+            shape = exactIndexValues(options.shape, ...
+                'mdemat:data:index:MultiIndexer:CapacityExceeded');
+            assert(~isempty(shape), 'mdemat:data:index:MultiIndexer:MissingShape', ...
+                'A nonempty shape is required at construction.');
+            count = 1;
+            for axis = 1:numel(shape)
+                assert(shape(axis) <= floor(flintmax/count), ...
+                    'mdemat:data:index:MultiIndexer:CapacityExceeded', ...
+                    'Shape products must be exactly representable integers.');
+                count = count*shape(axis);
             end
-
             obj.Shape = shape;
-            obj.updateStrides();
-        end
-
-        function M = generate(obj)
-            % GENERATE Return all one-based multi-indices.
-            %
-            %   M = generate(obj) returns matrix where each row is
-            %   multi-index satisfying 1 <= M(i,j) <= obj.Shape(j).
-
-            arguments
-                obj mdemat.data.index.MultiIndexer
-            end
-
-            assert(all(~isempty(obj.Shape), 'all'), 'mdemat:data:index:MultiIndexer:MissingShape', ...
-                '%s', 'Shape must be set before using this method.');
-
-            if obj.NDims == 1
-                M = (1:obj.Shape).';
-                return;
-            end
-
-            N = arrayfun(@(x) 1:x, obj.Shape, 'Un', 0);
+            obj.Style = char(options.style);
+            obj.Count = count;
+            obj.Strides = ones(size(shape));
             if strcmp(obj.Style, 'F')
-                [N{:}] = ndgrid(N{:});
+                obj.Strides(2:end) = cumprod(shape(1:end-1));
             else
-                [N{end:-1:1}] = ndgrid(N{end:-1:1});
+                obj.Strides(1:end-1) = fliplr(cumprod(fliplr(shape(2:end))));
             end
-            N = cellfun(@(x) x(:), N, 'Un', 0);
-            M = cat(2, N{:});
         end
 
-        function L = multiToLinear(obj, M, options)
-            % MULTITOLINEAR Convert multi-indices to linear indices.
-            %
-            %   L = multiToLinear(obj, M) converts multi-indices @a M to
-            %   linear indices based on tensor dimensions.
-            %
-            %   L = multiToLinear(obj, M, Name=Value) uses boundary
-            %   condition specified by options.
-            %
-            % Notes:
-            %   Padding modes include 'empty' (out-of-range set to 0),
-            %   'wrap' (wraps around), 'edge' (clamps to edges),
-            %   'reflect' (reflects excluding edges), and 'symmetric'
-            %   (reflects including edges).
+        function count = get.NDims(obj)
+            count = numel(obj.Shape);
+        end
 
+        function multi = generate(obj, options)
+            %GENERATE Return ordered index rows; no allocation before budget check.
             arguments
                 obj mdemat.data.index.MultiIndexer
-                M {mustBeInteger}
-                options.pad{mustBeTextScalar} = 'empty'
+                options.maxBytes (1, 1) double {mustBeFinite, mustBePositive} = 256*1024^2
             end
+            assert(obj.Count <= floor(options.maxBytes/(32*obj.NDims)), ...
+                'mdemat:data:index:MultiIndexer:CapacityExceeded', ...
+                'Estimated index expansion exceeds maxBytes.');
+            multi = obj.linearToMulti((1:obj.Count).');
+        end
 
-            assert(all(ismember(options.pad, obj.ValidPads), 'all'), ...
-                'mdemat:data:index:MultiIndexer:InvalidInput', '%s', 'Padding mode is invalid.');
-
-            assert(all(~isempty(obj.Shape), 'all'), 'mdemat:data:index:MultiIndexer:MissingShape', ...
-                '%s', 'Shape must be set before using this method.');
-
-            nd = obj.NDims;
-            assert(all(ismatrix(M) && size(M, 2) == nd, 'all'), ...
-                'mdemat:data:index:MultiIndexer:InvalidInput', 'Multi-indices must have %d columns.', nd);
-
-            ns = obj.Shape;
-            switch lower(options.pad)
+        function linear = multiToLinear(obj, multi, options)
+            %MULTITOLINEAR Convert rows; empty padding returns zero outside.
+            %   reflect excludes boundary repetition; symmetric includes it.
+            %   A singleton reflected axis always maps to its only entry.
+            arguments
+                obj mdemat.data.index.MultiIndexer
+                multi {mustBeNumeric, mustBeReal, mustBeFinite, mustBeInteger}
+                options.pad {mustBeMember(options.pad, ...
+                    {'empty', 'wrap', 'edge', 'reflect', 'symmetric'})} = 'empty'
+            end
+            assert(ismatrix(multi) && size(multi, 2) == obj.NDims, ...
+                'mdemat:data:index:MultiIndexer:InvalidInput', ...
+                'Index rows must have NDims finite exactly representable entries.');
+            multi = exactIndexValues(multi, 'mdemat:data:index:MultiIndexer:InvalidInput');
+            switch char(options.pad)
                 case 'wrap'
-                    M = mod(M - 1, ns) + 1;
+                    multi = mod(multi, obj.Shape);
+                    multi = multi+(multi == 0).*obj.Shape;
                 case 'edge'
-                    M = min(M, ns);
-                    M = max(M, ones(1, nd));
+                    multi = max(1, min(multi, obj.Shape));
                 case 'reflect'
-                    period = 2 * ns - 2;
-                    P = mod(M - 1, period);
-                    mask = P >= ns;
-                    Q = repmat(period, size(P, 1), 1);
-                    P(mask) = Q(mask) - P(mask);
-                    M = P + 1;
+                    singleton = obj.Shape == 1;
+                    multi(:, singleton) = 1;
+                    axes = ~singleton;
+                    period = 2*(obj.Shape(axes)-1);
+                    assert(all(period <= flintmax), ...
+                        'mdemat:data:index:MultiIndexer:CapacityExceeded', ...
+                        'Reflection periods must be exactly representable.');
+                    reduced = mod(mod(multi(:, axes), period)-1, period);
+                    multi(:, axes) = min(reduced, period-reduced)+1;
                 case 'symmetric'
-                    period = 2 * ns;
-                    P = mod(M - 1, period);
-                    mask = P >= ns;
-                    Q = repmat(period-1, size(P, 1), 1);
-                    P(mask) = Q(mask) - P(mask);
-                    M = P + 1;
-                otherwise
+                    period = 2*obj.Shape;
+                    assert(all(period <= flintmax), ...
+                        'mdemat:data:index:MultiIndexer:CapacityExceeded', ...
+                        'Symmetric periods must be exactly representable.');
+                    reduced = mod(mod(multi, period)-1, period);
+                    multi = min(reduced, period-1-reduced)+1;
             end
-            L = (M - 1) * obj.Strides(:) + 1;
-            L(any(M < 1, 2) | any(M > obj.Shape, 2)) = 0;
+            valid = all(multi >= 1 & multi <= obj.Shape, 2);
+            linear = zeros(size(multi, 1), 1);
+            linear(valid) = (multi(valid, :)-1)*obj.Strides(:)+1;
         end
 
-        function M = linearToMulti(obj, L)
-            % LINEARTOMULTI Convert linear indices to multi-indices.
-            %
-            %   M = linearToMulti(obj, L) converts linear indices @a L to
-            %   multi-indices for tensor with specified shape.
-            %
-            % Notes:
-            %   Linear indices must be in range [1, prod(Shape)]. Returns
-            %   matrix where each row represents a multi-index.
-
+        function multi = linearToMulti(obj, linear)
+            %LINEARTOMULTI Return one row per index, preserving input order.
             arguments
                 obj mdemat.data.index.MultiIndexer
-                L {mustBePositive, mustBeInteger}
+                linear {mustBeNumeric, mustBeReal, mustBeFinite, mustBeInteger, mustBePositive}
             end
-
-            assert(all(~isempty(obj.Shape), 'all'), 'mdemat:data:index:MultiIndexer:MissingShape', ...
-                '%s', 'Shape must be set before using this method.');
-
-            upper = prod(obj.Shape);
-            assert(all(all(L <= upper), 'all'), 'mdemat:data:index:MultiIndexer:IndexOutOfBounds', ...
-                'Linear index out of range (min: 1, max: %d).', upper);
-
-            M = mod(floor((L(:) - 1)./obj.Strides), obj.Shape) + 1;
+            linear = exactIndexValues(linear, 'mdemat:data:index:MultiIndexer:IndexOutOfBounds');
+            assert(all(linear(:) <= obj.Count), ...
+                'mdemat:data:index:MultiIndexer:IndexOutOfBounds', ...
+                'Linear indices must lie between one and prod(Shape).');
+            multi = mod(floor((double(linear(:))-1)./obj.Strides), obj.Shape)+1;
         end
 
-        function M = factorToMulti(obj, F)
-            % FACTORTOMULTI Convert factor indices to multi-indices.
-            %
-            %   M = factorToMulti(obj, F) converts factor indices @a F to
-            %   multi-indices for tensor with specified shape.
-            %
-            % Notes:
-            %   Factor indices @a F must be a cell array with length equal
-            %   to NDims. Each cell contains indices for the corresponding
-            %   dimension.
-
+        function multi = factorToMulti(obj, factors, options)
+            %FACTORTOMULTI Form ordered Cartesian rows from explicit vectors.
             arguments
                 obj mdemat.data.index.MultiIndexer
-                F {mustBeA(F, 'cell')}
+                factors cell
+                options.maxBytes (1, 1) double {mustBeFinite, mustBePositive} = 256*1024^2
             end
-
-            nd = obj.NDims;
-            assert(all(length(F) == nd, 'all'), 'mdemat:data:index:MultiIndexer:DimensionMismatch', ...
-                'Factor number must be (%d)', nd);
-
-            if strcmp(obj.Style, 'F')
-                [F{:}] = ndgrid(F{:});
-            else
-                [F{end:-1:1}] = ndgrid(F{end:-1:1});
+            assert(isvector(factors) && numel(factors) == obj.NDims, ...
+                'mdemat:data:index:MultiIndexer:DimensionMismatch', ...
+                'Specify one numeric factor vector per axis.');
+            factors = reshape(factors, 1, []);
+            counts = zeros(1, obj.NDims);
+            for axis = 1:obj.NDims
+                factor = factors{axis};
+                assert(isnumeric(factor) && isreal(factor) && ...
+                    (isvector(factor) || isempty(factor)) && ...
+                    all(isfinite(factor(:)) & factor(:) == fix(factor(:))), ...
+                    'mdemat:data:index:MultiIndexer:InvalidInput', ...
+                    'Factor entries must be finite integer vectors.');
+                factors{axis} = exactIndexValues(factor, ...
+                    'mdemat:data:index:MultiIndexer:InvalidInput');
+                counts(axis) = numel(factor);
             end
-            M = cell2mat(cellfun(@(x) x(:), F, 'Un', 0));
-        end
-    end
-
-    methods (Access = protected)
-        function obj = updateStrides(obj)
-            % UPDATESTRIDES Update tensor strides for indexer.
-
-            if isempty(obj.Shape)
-                obj.Strides = [];
+            if any(counts == 0)
+                multi = zeros(0, obj.NDims);
                 return;
             end
-
-            obj.Strides = ones(1, obj.NDims);
-
-            if strcmp(obj.Style, 'F')
-                obj.Strides(2:end) = cumprod(obj.Shape(1:end-1), 2);
-            else
-                obj.Strides(1:end-1) = flip(cumprod(flip(obj.Shape(2:end), ...
-                    2), 2), 2);
+            positions = mdemat.data.index.MultiIndexer(shape=counts, style=obj.Style);
+            rows = positions.generate(maxBytes=options.maxBytes);
+            multi = zeros(size(rows));
+            for axis = 1:obj.NDims
+                factor = factors{axis};
+                selected = factor(rows(:, axis));
+                multi(:, axis) = selected(:);
             end
         end
     end
+end
+
+function values = exactIndexValues(values, identifier)
+% Validate integer storage before conversion: uint64 can exceed flintmax by
+% one while round-to-nearest double would hide that invalid input.
+if isa(values, 'uint64')
+    valid = all(values(:) <= uint64(flintmax));
+elseif isa(values, 'int64')
+    bound = int64(flintmax);
+    valid = all(values(:) >= -bound & values(:) <= bound);
+else
+    valid = all(abs(double(values(:))) <= flintmax);
+end
+assert(valid, identifier, 'Indices must be exactly representable double integers.');
+values = double(values);
 end

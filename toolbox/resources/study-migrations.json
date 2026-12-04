@@ -1,0 +1,366 @@
+{
+  "Version": "1.0.0",
+  "Entries": [
+    {
+      "Id": "periodicPoissonStudy",
+      "Target": "poissonStudy",
+      "DataPreset": "sine",
+      "Boundary": "periodic",
+      "Experiment": "space",
+      "Defaults": {
+        "plot": false,
+        "outputDirectory": "",
+        "overwrite": false,
+        "method": "ldg",
+        "meshType": "structured",
+        "dimension": 1,
+        "meshSeed": 0,
+        "resolution": 8,
+        "degree": 2,
+        "levels": 5,
+        "configFile": "",
+        "domainLength": 1,
+        "verbose": 1,
+        "analysisPoints": 4,
+        "xBasisType": "nodal",
+        "xBasisPattern": "Q",
+        "xPenaltyType": [
+          [
+            "all",
+            "right"
+          ],
+          [
+            "left",
+            ""
+          ]
+        ],
+        "waveModes": 1
+      },
+      "DomainConvention": "symmetric-half-width",
+      "WaveMultiplier": 1,
+      "SourceDefaultSHA256": "5b8ce8400eb8c8f3b44ded6160ddbf1d98bf878597aa1792a3762ca2f0b5f15b",
+      "DerivedDefaults": {}
+    },
+    {
+      "Id": "dirichletPoissonStudy",
+      "Target": "poissonStudy",
+      "DataPreset": "affine-sine",
+      "Boundary": "dirichlet",
+      "Experiment": "space",
+      "Defaults": {
+        "plot": false,
+        "outputDirectory": "",
+        "overwrite": false,
+        "method": "ldg",
+        "meshType": "structured",
+        "dimension": 2,
+        "meshSeed": 0,
+        "resolution": 4,
+        "degree": 2,
+        "levels": 5,
+        "configFile": "",
+        "domainLength": 1,
+        "verbose": 1,
+        "analysisPoints": 4,
+        "xBasisType": "nodal",
+        "xBasisPattern": "Q",
+        "xPenaltyType": [
+          [
+            "all",
+            "right"
+          ],
+          [
+            "left",
+            ""
+          ]
+        ],
+        "waveModes": 1
+      },
+      "DomainConvention": "nonnegative-full-length",
+      "WaveMultiplier": 1,
+      "SourceDefaultSHA256": "f7a5cdb5fdd9554b7d4adbe7f8f705eca981636fa17421e59d062bf9468da891",
+      "DerivedDefaults": {}
+    },
+    {
+      "Id": "periodicTransportStudy",
+      "Target": "transportStudy",
+      "DataPreset": "harmonic",
+      "Boundary": "periodic",
+      "Experiment": "space",
+      "Defaults": {
+        "plot": false,
+        "outputDirectory": "",
+        "overwrite": false,
+        "method": "sldg",
+        "meshType": "structured",
+        "meshGrading": 1,
+        "dimension": 1,
+        "integrator": "sdirk2",
+        "meshSeed": 0,
+        "frameRate": 10,
+        "plotTimes": [],
+        "resolution": 4,
+        "degree": 1,
+        "levels": 3,
+        "configFile": "",
+        "domainLength": 1,
+        "verbose": 1,
+        "analysisPoints": 4,
+        "xBasisType": "modal",
+        "xBasisPattern": "Q",
+        "finalTime": 0.5,
+        "dt": [],
+        "cfl": 0.5,
+        "ckptTimeStamps": [],
+        "waveModes": 1,
+        "advection": 1,
+        "amplitude": [
+          0,
+          1
+        ]
+      },
+      "DomainConvention": "symmetric-half-width",
+      "WaveMultiplier": 1,
+      "SourceDefaultSHA256": "39ac6fd78d3c204f087d92bff9a165b356391fcd2c1b6a607ab5f2a34ed096d7",
+      "DerivedDefaults": {}
+    },
+    {
+      "Id": "inflowTransportStudy",
+      "Target": "transportStudy",
+      "DataPreset": "harmonic",
+      "Boundary": "inflow",
+      "Experiment": "space",
+      "Defaults": {
+        "plot": false,
+        "outputDirectory": "",
+        "overwrite": false,
+        "method": "sldg",
+        "meshType": "structured",
+        "meshGrading": 1,
+        "dimension": 1,
+        "integrator": "sdirk2",
+        "meshSeed": 0,
+        "frameRate": 10,
+        "plotTimes": [],
+        "resolution": 4,
+        "degree": 1,
+        "levels": 5,
+        "configFile": "",
+        "domainLength": 1,
+        "verbose": 1,
+        "analysisPoints": 4,
+        "xBasisType": "modal",
+        "xBasisPattern": "Q",
+        "finalTime": 0.5,
+        "dt": [],
+        "cfl": 0.5,
+        "ckptTimeStamps": [],
+        "waveModes": 1,
+        "advection": 0.5
+      },
+      "DomainConvention": "nonnegative-full-length",
+      "WaveMultiplier": 1,
+      "SourceDefaultSHA256": "41c9d8b16e1133bd696b6d18a535dcde0ca4165565a708852b61f31264e6f4ec",
+      "DerivedDefaults": {}
+    },
+    {
+      "Id": "discontinuousTransportStudy",
+      "Target": "transportStudy",
+      "DataPreset": "discontinuous",
+      "Boundary": "periodic",
+      "Experiment": "simulation",
+      "Defaults": {
+        "plot": false,
+        "outputDirectory": "",
+        "overwrite": false,
+        "method": "sldg",
+        "meshType": "structured",
+        "meshGrading": 1,
+        "dimension": 1,
+        "integrator": "sdirk2",
+        "meshSeed": 0,
+        "frameRate": 10,
+        "plotTimes": [],
+        "outputFile": "",
+        "referenceFile": "",
+        "resolution": 128,
+        "degree": 1,
+        "configFile": "",
+        "domainLength": 1,
+        "verbose": 1,
+        "analysisPoints": 4,
+        "xBasisType": "modal",
+        "xBasisPattern": "Q",
+        "finalTime": 1.1,
+        "dt": [],
+        "cfl": 0.5,
+        "ckptTimeStamps": [],
+        "waveModes": 1,
+        "advection": 1,
+        "saveAsRef": false
+      },
+      "DomainConvention": "nonnegative-full-length",
+      "WaveMultiplier": 2,
+      "SourceDefaultSHA256": "efce9f63debaef056f244b6b0bd91bca5b4845a49df43aadb379c1de75000d3e",
+      "DerivedDefaults": {}
+    },
+    {
+      "Id": "periodicDiffusionStudy",
+      "Target": "heatStudy",
+      "DataPreset": "harmonic",
+      "Boundary": "periodic",
+      "Experiment": "space",
+      "Defaults": {
+        "plot": false,
+        "outputDirectory": "",
+        "overwrite": false,
+        "meshType": "structured",
+        "dimension": 1,
+        "integrator": "sdirk3",
+        "meshSeed": 0,
+        "frameRate": 10,
+        "plotTimes": [],
+        "resolution": 4,
+        "degree": 2,
+        "levels": 5,
+        "configFile": "",
+        "domainLength": 1,
+        "verbose": 1,
+        "analysisPoints": 4,
+        "xBasisType": "modal",
+        "xBasisPattern": "P",
+        "finalTime": 0.5,
+        "dt": 0.1,
+        "cfl": [],
+        "ckptTimeStamps": [],
+        "xPenaltyType": [
+          [
+            "",
+            "right"
+          ],
+          [
+            "left",
+            ""
+          ]
+        ],
+        "waveModes": 1,
+        "amplitude": [
+          0,
+          1
+        ],
+        "diffusion": []
+      },
+      "DomainConvention": "symmetric-half-width",
+      "WaveMultiplier": 1,
+      "SourceDefaultSHA256": "8023ff63b577fba6a613286e83aafc803a102e3ccce17c33f37274e2b716fc52",
+      "DerivedDefaults": {}
+    },
+    {
+      "Id": "dirichletDiffusionStudy",
+      "Target": "heatStudy",
+      "DataPreset": "harmonic",
+      "Boundary": "dirichlet",
+      "Experiment": "space",
+      "Defaults": {
+        "plot": false,
+        "outputDirectory": "",
+        "overwrite": false,
+        "meshType": "structured",
+        "dimension": 1,
+        "integrator": "sdirk3",
+        "meshSeed": 0,
+        "frameRate": 10,
+        "plotTimes": [],
+        "resolution": 4,
+        "degree": 2,
+        "levels": 5,
+        "configFile": "",
+        "domainLength": 1,
+        "verbose": 1,
+        "analysisPoints": 4,
+        "xBasisType": "modal",
+        "xBasisPattern": "P",
+        "finalTime": 0.5,
+        "dt": 0.1,
+        "cfl": [],
+        "ckptTimeStamps": [],
+        "xPenaltyType": [
+          [
+            "",
+            "right"
+          ],
+          [
+            "left",
+            ""
+          ]
+        ],
+        "waveModes": 1,
+        "diffusion": []
+      },
+      "DomainConvention": "nonnegative-full-length",
+      "WaveMultiplier": 1,
+      "SourceDefaultSHA256": "96de842734fa1f308496613883ecc74dec256f0992e5f099eff5fadc0010c100",
+      "DerivedDefaults": {
+        "diffusion2D": [
+          [
+            0.06,
+            0.015
+          ],
+          [
+            0.015,
+            0.07
+          ]
+        ]
+      }
+    },
+    {
+      "Id": "boundaryDrivenDiffusionStudy",
+      "Target": "heatStudy",
+      "DataPreset": "rest",
+      "Boundary": "dirichlet",
+      "Experiment": "space",
+      "Defaults": {
+        "plot": false,
+        "outputDirectory": "",
+        "overwrite": false,
+        "meshType": "structured",
+        "dimension": 1,
+        "integrator": "sdirk3",
+        "meshSeed": 0,
+        "frameRate": 10,
+        "plotTimes": [],
+        "resolution": 4,
+        "degree": 2,
+        "levels": 5,
+        "configFile": "",
+        "domainLength": 1,
+        "verbose": 1,
+        "analysisPoints": 4,
+        "xBasisType": "modal",
+        "xBasisPattern": "P",
+        "finalTime": 0.5,
+        "dt": 0.1,
+        "cfl": [],
+        "ckptTimeStamps": [],
+        "xPenaltyType": [
+          [
+            "",
+            "right"
+          ],
+          [
+            "left",
+            ""
+          ]
+        ],
+        "diffusion": 0.1
+      },
+      "DomainConvention": "nonnegative-full-length",
+      "WaveMultiplier": 1,
+      "SourceDefaultSHA256": "101027677d28338288f8519779d98543af8a5fb34c4b1e54b6a110199ff9dd65",
+      "DerivedDefaults": {}
+    }
+  ],
+  "ApprovedNewObservationDefault": {
+    "plotInterval": []
+  }
+}

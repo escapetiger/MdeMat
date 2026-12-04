@@ -1,126 +1,48 @@
 classdef Composition < mdemat.data.function.Function
-    % COMPOSITION Function representing the composition of two functions.
-    %
-    %   Composition represents the mathematical composition of two
-    %   functions:
-    %
-    %   \f[
-    %       (f \circ g)(x) = f(g(x))
-    %   \f]
-    %
-    %   where the output dimension of the inner function @a rhs must match
-    %   the input dimension of the outer function @a lhs. The composition
-    %   maps from the input space of @a rhs to the output space of @a lhs.
-    %
-    %   For derivatives, the chain rule is applied:
-    %   \f[
-    %       \frac{d}{dx}(f \circ g)(x) = f'(g(x)) \cdot g'(x)
-    %   \f]
-    %
-    %   Higher-order derivatives use Faà di Bruno's formula for the
-    %   composition of functions.
-    %
-    % See also:
-    %   mdemat.data.function.Function, mdemat.data.function.Product
-
-    properties
-        Lhs % Outer function (mdemat.data.function.Function)
-        Rhs % Inner function (mdemat.data.function.Function)
+    %COMPOSITION f(g(x)), with first derivatives J_f(g(x))*partial_j g(x).
+    %   The output dimension of g equals the input dimension of f. Zero
+    %   and first derivatives are supported; higher orders are explicit
+    %   errors rather than an incomplete Faà di Bruno implementation.
+    properties (SetAccess = private)
+        Lhs
+        Rhs
     end
-
     methods
         function obj = Composition(lhs, rhs)
-            % COMPOSITION Constructor for the Composition class.
-            %
-            %   obj = Composition(f, g) creates a Composition representing
-            %   the composition \f$f(g(x))\f$ where @a lhs is the outer
-            %   function \f$f\f$ and @a rhs is the inner function \f$g\f$.
-            %   The output dimension of @a rhs must match the input
-            %   dimension of @a lhs.
-
             arguments
-                lhs{mustBeA(lhs, "mdemat.data.function.Function")}
-                rhs{mustBeA(rhs, "mdemat.data.function.Function")}
+                lhs (1, 1) mdemat.data.function.Function
+                rhs (1, 1) mdemat.data.function.Function
             end
-
-            assert(all(rhs.NCodims == lhs.NDims, 'all'), ...
+            assert(rhs.NCodims == lhs.NDims, ...
                 'mdemat:data:function:Composition:DimensionMismatch', ...
-                ['Output dimension of inner function (%d) must ' ...
-                'match input dimension of outer function (%d).'], ...
-                rhs.NCodims, lhs.NDims);
-
-            nDims = rhs.NDims;
-            nCodims = lhs.NCodims;
-
-            obj@mdemat.data.function.Function(nDims = nDims, nCodims = nCodims);
+                'The inner output dimension must equal the outer input dimension.');
+            obj@mdemat.data.function.Function(nDims=rhs.NDims, nCodims=lhs.NCodims);
             obj.Lhs = lhs;
             obj.Rhs = rhs;
         end
-    
-        function J = jacobian(obj, X)
-            % JACOBIAN Compute the Jacobian matrix at specified points.
-            %
-            %   J = jacobian(obj, X) computes the Jacobian matrix of the
-            %   function at the specified points. For a function from
-            %   \f$R^n\f$ to \f$R^m\f$, the Jacobian is an \f$m\times n\f$
-            %   matrix of first partial derivatives.
 
-            arguments
-                obj mdemat.data.function.Function
-                X {mustBeNumeric}
-            end
-
-            assert(all(obj.IsWellDefined, 'all'), 'mdemat:data:function:Composition:NotWellDefined', ...
-                '%s', 'Function is not well-defined.');
-
-            nd = obj.NDims;
-            assert(all(size(X, 1) == nd, 'all'), 'mdemat:data:function:Composition:InvalidInput', ...
-                '%s', 'Input dimension mismatch.');
-
-            nx = size(X);
-            X = reshape(X, nd, []);
-            
-            nc = obj.NCodims;
-
-            G = obj.Rhs.eval(X);
-            JF = obj.Lhs.jacobian(G);
-            JG = obj.Rhs.jacobian(X);
-            J = pagemtimes(JF, JG);
-
-            if length(nx) > 2
-                J = reshape(J, [nc, nd, nx(2:end)]);
-            end
+        function jacobian = jacobian(obj, points)
+            %JACOBIAN Apply the matrix chain rule once per point batch.
+            obj.checkInput(points);
+            shape = size(points);
+            batch = reshape(points, obj.NDims, []);
+            inner = obj.Rhs.eval(batch);
+            jacobian = pagemtimes(obj.Lhs.jacobian(inner), obj.Rhs.jacobian(batch));
+            jacobian = reshape(jacobian, [obj.NCodims, obj.NDims, shape(2:end)]);
         end
-
     end
-
     methods (Access = protected)
-        function Y = evalImpl(obj, X)
-            % EVALIMPL Implementation of composition function evaluation.
-            %
-            %   Y = evalImpl(obj, X) evaluates the composition
-            %   f(g(X)) by first evaluating the inner function g(X) and
-            %   then evaluating the outer function f at those points.
-
-            G = obj.Rhs.eval(X);
-            Y = obj.Lhs.eval(G);
+        function values = evalImpl(obj, points)
+            values = obj.Lhs.eval(obj.Rhs.eval(points));
         end
-
-        function dY = diffImpl(obj, X, order)
-            % DIFFIMPL Implementation of composition function derivative.
-            %
-            %   dY = diffImpl(obj, X, order) computes the derivative of
-            %   the composition using the chain rule for first-order
-            %   derivatives and Faà di Bruno's formula for higher orders.
-
-            assert(all(sum(order) == 1, 'all'), 'mdemat:data:function:Composition:NotImplemented', ...
-                '%s', 'Higher-order derivatives not yet implemented for Composition.');
-
-            G = obj.Rhs.eval(X);
-            dF = obj.Lhs.diff(G, order);
-            dG = obj.Rhs.diff(X, order);
-            dG = reshape(dG, obj.Rhs.NCodims, 1, []);
-            dY = pagemtimes(dF, dG);
+        function values = diffImpl(obj, points, order)
+            assert(sum(order) == 1, ...
+                'mdemat:data:function:Composition:NotImplemented', ...
+                'Composition supports derivatives of total order at most one.');
+            inner = obj.Rhs.eval(points);
+            outerJacobian = obj.Lhs.jacobian(inner);
+            innerDerivative = reshape(obj.Rhs.diff(points, order), obj.Rhs.NCodims, 1, []);
+            values = reshape(pagemtimes(outerJacobian, innerDerivative), obj.NCodims, size(points, 2));
         end
     end
 end
